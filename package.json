@@ -1,0 +1,34 @@
+{
+  "name": "kryvon-mobile",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.ts",
+  "scripts": {
+    "start": "expo start",
+    "android": "expo run:android",
+    "ios": "node scripts/build-ios.mjs && expo run:ios",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.mjs",
+    "test:rust": "node scripts/cargo.mjs test --locked --manifest-path native/Cargo.toml"
+  },
+  "dependencies": {
+    "@scure/base": "2.0.0",
+    "expo": "57.0.15",
+    "expo-clipboard": "57.0.1",
+    "expo-document-picker": "57.0.1",
+    "expo-file-system": "57.0.5",
+    "expo-linear-gradient": "57.0.1",
+    "expo-secure-store": "57.0.1",
+    "expo-sharing": "57.0.14",
+    "expo-system-ui": "57.0.2",
+    "qrcode-generator": "1.4.4",
+    "react": "19.2.3",
+    "react-native": "0.86.2",
+    "react-native-safe-area-context": "5.7.0",
+    "react-native-svg": "15.15.4"
+  },
+  "devDependencies": {
+    "@types/react": "~19.2.2",
+    "typescript": "~6.0.3"
+  }
+}

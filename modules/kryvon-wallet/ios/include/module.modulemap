@@ -1,0 +1,4 @@
+module KryvonWalletCore {
+    header "kryvon_wallet.h"
+    export *
+}

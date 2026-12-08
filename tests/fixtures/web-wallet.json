@@ -1,0 +1,27 @@
+{
+  "format": "kryvon-wallet",
+  "version": 1,
+  "createdAt": "2026-12-08T09:18:16.512Z",
+  "address": "kry1qc9fz2wpvlhfq66auju39cj9j267s7k8t502ypgemv29ehtjvy75sat54ke",
+  "publicKey": "0xaa943594eb7dcb5eeebe30d1d266941b110c034804a958a151f308e8a3dfe05b4fedf8d12fa25da215ca2ea5e7e346810a30d23e62c01536dad9901901d1c72a81e912436cb95c0ed921300a9f1017309b2905",
+  "keyAlgorithm": "SQIsign-p324_3",
+  "addressFormat": {
+    "encoding": "Bech32m",
+    "hrp": "kry",
+    "version": 0,
+    "hash": "SHA3-256"
+  },
+  "crypto": {
+    "algorithm": "AES-GCM",
+    "keyLength": 256,
+    "iv": "0xb235e35b00f269e548c20ef4",
+    "tagLength": 128,
+    "kdf": {
+      "algorithm": "PBKDF2",
+      "hash": "SHA-256",
+      "iterations": 600000,
+      "salt": "0xfb360f008706fba6d394bbb4decbe4b535a12416afa703abee1eee47bfbab407"
+    },
+    "ciphertext": "0x1268f6fdf53fbd19573c98289e7aea59a441dc335dd37d56780833f572097e773c26dfae72a1107f75b808d11b51602a95053a60601733ec8ec3ca843f177e32a5dd61574bfa2cdbb3c8922c36c4e2ac3ea2197d48209c8473fe4e579fe51f9045c2cf170277aa10b72445d9f518f87093e9fefb1585d1dcbf54281343a13cdf94c110cee28feeb87e63e5e5874150ba6bdcc10a2fa3c79943bba627dfe209ae4d6a93d7ec1273e0dd619f557b8d4568ceaade2bb7eeae612d2ccbcceacbaae3b29580a841e23636730f6107c99502985a56deff37c314245c253b4a99854de92a051cbeb430f953f1e19f51de0480443a5311d9badeaf592172ec4a96e8a0aec5b812bd41d1fdd5ccb0027c788fc7d4b99457c4c046662b9fee40e32b51"
+  }
+}

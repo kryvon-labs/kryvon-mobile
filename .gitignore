@@ -1,0 +1,16 @@
+node_modules/
+.expo/
+.build/
+dist/
+/android/
+/ios/
+**/target/
+/modules/kryvon-wallet/ios/KryvonWalletCore.xcframework/
+**/build/
+**/.cxx/
+**/.gradle/
+**/.kotlin/
+.DS_Store
+.env
+.env.*
+!.env.example

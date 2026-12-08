@@ -1,0 +1,6 @@
+{
+  "source": "Kryvon bundled util/crypto/src/pqisgin",
+  "variant": "p324_3",
+  "implementation": "ref",
+  "archive_sha256": "22f06fb6725b4387d3aa0ffbb9effc62053a0eaa6cd349b023b3b27598172b38"
+}

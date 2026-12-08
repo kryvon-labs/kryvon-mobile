@@ -1,0 +1,49 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'org.kryvon.wallet'
+version = '0.1.0'
+
+def walletRoot = projectDir.toPath().resolve('../../..').normalize().toFile()
+def cargoOutput = layout.buildDirectory.dir('cargo')
+
+android {
+  namespace 'org.kryvon.wallet.signer'
+  ndkVersion rootProject.ext.ndkVersion
+  defaultConfig {
+    versionCode 1
+    versionName '0.1.0'
+    ndk {
+      abiFilters 'arm64-v8a', 'x86_64'
+    }
+    externalNativeBuild {
+      cmake {
+        arguments "-DKRYVON_CARGO_OUTPUT=${cargoOutput.get().asFile.absolutePath}"
+      }
+    }
+  }
+  externalNativeBuild {
+    cmake {
+      path 'src/main/cpp/CMakeLists.txt'
+      version '3.22.1'
+    }
+  }
+}
+
+def ndkDirectory = androidComponents.sdkComponents.ndkDirectory
+def buildRust = tasks.register('buildKryvonWalletRust', Exec) {
+  workingDir walletRoot
+  inputs.files(fileTree("${walletRoot}/native") { exclude 'target/**' })
+  inputs.files("${walletRoot}/rust-toolchain.toml", "${walletRoot}/scripts/build-android.mjs", "${walletRoot}/scripts/cargo.mjs")
+  inputs.property('ndk', ndkDirectory.map { it.asFile.absolutePath })
+  outputs.dir(cargoOutput)
+  doFirst {
+    commandLine('node', 'scripts/build-android.mjs', ndkDirectory.get().asFile.absolutePath, cargoOutput.get().asFile.absolutePath)
+  }
+}
+
+tasks.configureEach {
+  if (name.startsWith('configureCMake')) dependsOn(buildRust)
+}

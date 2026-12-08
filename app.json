@@ -1,0 +1,19 @@
+{
+  "expo": {
+    "name": "Kryvon Wallet",
+    "slug": "kryvon-mobile",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "icon": "./assets/icon.png",
+    "backgroundColor": "#07090c",
+    "ios": {
+      "bundleIdentifier": "org.kryvon.wallet",
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "org.kryvon.wallet"
+    },
+    "plugins": ["expo-secure-store", "./plugins/with-wallet-network.cjs"]
+  }
+}
