@@ -1,15 +1,16 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, AppState, Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { setStringAsync } from 'expo-clipboard';
 import { LinearGradient } from 'expo-linear-gradient';
 import appConfig from '../app.json';
 import { MAINNET_GENESIS, type Balance, type CustomNode, type Entry, type History, type Network, type NodeStatus } from './network';
 import { HISTORY_PAGE_SIZE } from './protocol/rpc.mjs';
-import { formatAmount, lockFor, MIN_CELL } from './protocol/transaction.mjs';
+import { formatBalance, lockFor, MIN_CELL } from './protocol/transaction.mjs';
 import { owned } from './protocol/activity.mjs';
 import { watchNodes } from './protocol/websocket.mjs';
 import { MessageSheet } from './Message';
 import { NodeEditor, NodeInstructions } from './NodeManage';
+import { ScanAddress } from './ScanAddress';
 import { Receive, Send } from './Transfer';
 import { WalletControls } from './WalletManage';
 import { mono, useTheme } from './theme';
@@ -23,13 +24,16 @@ const tabs = [
 ] as const satisfies readonly { id: string; label: string; icon: IconName }[];
 
 type Tab = (typeof tabs)[number]['id'];
-type Screen = 'receive' | 'send' | 'sign' | 'verify' | null;
+type Screen = 'receive' | 'send' | 'sign' | 'verify' | 'scan' | null;
 const short = (value: string) => value.slice(0, 12) + '…' + value.slice(-7);
 const version = 'v' + appConfig.expo.version;
+const explorer = 'https://explorer.kryvon.org/';
+const pollingInterval = 30_000;
+const livePollingInterval = 180_000;
 const aboutLinks = [
   { label: 'Website', detail: 'kryvon.org', url: 'https://kryvon.org/' },
   { label: 'Email', detail: 'info@kryvon.com', url: 'mailto:info@kryvon.com' },
-  { label: 'Explorer', detail: 'explorer.kryvon.org', url: 'https://explorer.kryvon.org/' },
+  { label: 'Explorer', detail: 'explorer.kryvon.org', url: explorer },
 ];
 
 export default function WalletScreen({
@@ -43,8 +47,11 @@ export default function WalletScreen({
   const { colors } = useTheme();
   const [tab, setTab] = useState<Tab>('wallet');
   const [screen, setScreen] = useState<Screen>(null);
+  const [scannedRecipient, setScannedRecipient] = useState('');
   const [nodeEditor, setNodeEditor] = useState<CustomNode | null>();
   const [nodeHelp, setNodeHelp] = useState(false);
+  const [removingNode, setRemovingNode] = useState(false);
+  const deletionInFlight = useRef(false);
   const [status, setStatus] = useState(network.snapshot);
   const [balance, setBalance] = useState<Balance | null>(null);
   const [history, setHistory] = useState<History | null>(null);
@@ -57,6 +64,7 @@ export default function WalletScreen({
   const [foreground, setForeground] = useState(AppState.currentState !== 'background' && AppState.currentState !== 'inactive');
   const [epoch, setEpoch] = useState(0);
   const [syncing, setSyncing] = useState(true);
+  const [pullRefreshing, setPullRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [balanceError, setBalanceError] = useState('');
   const [historyError, setHistoryError] = useState('');
@@ -70,15 +78,18 @@ export default function WalletScreen({
     let open = true;
     vault.loadPending(address).then(hashes => { if (open) setPending(hashes); })
       .catch(error => { if (open) setNotice({ text: errorText(error), error: true }); });
-    const timer = setInterval(() => {
-      if (AppState.currentState === 'active') setEpoch(value => value + 1);
-    }, 30_000);
     const listener = AppState.addEventListener('change', state => {
       setForeground(state === 'active');
       if (state === 'active') setEpoch(value => value + 1);
     });
-    return () => { open = false; clearInterval(timer); listener.remove(); };
+    return () => { open = false; listener.remove(); };
   }, [address]);
+
+  useEffect(() => {
+    if (!foreground) return;
+    const timer = setInterval(() => setEpoch(value => value + 1), liveSocket ? livePollingInterval : pollingInterval);
+    return () => clearInterval(timer);
+  }, [foreground, liveSocket]);
 
   useEffect(() => {
     setLiveSocket(null);
@@ -145,7 +156,10 @@ export default function WalletScreen({
       } catch (error) {
         if (!signal.aborted) setBalanceError(errorText(error));
       } finally {
-        if (!signal.aborted) setSyncing(false);
+        if (!signal.aborted) {
+          setSyncing(false);
+          setPullRefreshing(false);
+        }
       }
     })();
 
@@ -230,6 +244,43 @@ export default function WalletScreen({
     }
   }
 
+  function openTransaction(txid: string) {
+    return openLink(explorer + 'explorer/?tx=' + encodeURIComponent(txid));
+  }
+
+  function openSend(recipient = '') {
+    setScannedRecipient(recipient);
+    setScreen('send');
+  }
+
+  async function removeNode(url: string) {
+    if (deletionInFlight.current) return;
+    deletionInFlight.current = true;
+    setRemovingNode(true);
+    setNotice(null);
+    try {
+      await updateNodes(customNodes.filter(node => node.url !== url));
+      refresh();
+    } catch (error) {
+      setNotice({ text: errorText(error), error: true });
+    } finally {
+      deletionInFlight.current = false;
+      setRemovingNode(false);
+    }
+  }
+
+  function renderTab(item: (typeof tabs)[number]) {
+    const selected = tab === item.id;
+    const ink = selected ? colors.accent : colors.muted;
+    return <Pressable key={item.id} onPress={() => openTab(item.id)} accessibilityRole="tab"
+      accessibilityState={{ selected }} style={styles.tab}>
+      <View style={[styles.tabIcon, { backgroundColor: selected ? colors.tint : 'transparent' }]}>
+        <Icon name={item.icon} size={21} color={ink} />
+      </View>
+      <Text style={{ color: ink, fontSize: 11, fontWeight: selected ? '700' : '500' }}>{item.label}</Text>
+    </Pressable>;
+  }
+
   const activeNode = status.nodes.find(node => node.id === status.active);
   const canSend = !!balance && balance.mature >= MIN_CELL && status.online > 0 && !balanceError;
   const walletContent = tab === 'wallet';
@@ -241,7 +292,8 @@ export default function WalletScreen({
     </View>
 
     <ScrollView key={tab} contentContainerStyle={[shell.width, styles.body]} keyboardShouldPersistTaps="handled"
-      refreshControl={<RefreshControl refreshing={syncing} onRefresh={refresh} tintColor={colors.accent} colors={[colors.accent]} progressBackgroundColor={colors.surface} />}>
+      refreshControl={<RefreshControl refreshing={pullRefreshing} onRefresh={() => { setPullRefreshing(true); refresh(); }}
+        tintColor={colors.accent} colors={[colors.accent]} progressBackgroundColor={colors.surface} />}>
       {notice && <Notice error={notice.error}>{notice.text}</Notice>}
       {walletContent ? <>
         <BalanceCard balance={balance} address={address} onCopy={() => void copy(address, 'Address copied.')}
@@ -254,7 +306,7 @@ export default function WalletScreen({
           </Pressable>} />
         {balanceError !== '' && <Notice>{balance ? 'Showing the last synced balance. ' + balanceError : balanceError}</Notice>}
         <View style={[shell.row, styles.actions]}>
-          <WalletAction label="Send" icon="arrowUp" primary disabled={!canSend} onPress={() => setScreen('send')} />
+          <WalletAction label="Send" icon="arrowUp" primary disabled={!canSend} onPress={() => openSend()} />
           <WalletAction label="Receive" icon="arrowDown" onPress={() => setScreen('receive')} />
           <WalletAction label="Sign" accessibilityLabel="Sign message" icon="sign" onPress={() => setScreen('sign')} />
           <WalletAction label="Verify" accessibilityLabel="Verify signature" icon="check" onPress={() => setScreen('verify')} />
@@ -265,11 +317,11 @@ export default function WalletScreen({
             <Text style={{ color: colors.accent, fontWeight: '600', fontSize: 13 }}>View all</Text>
           </Pressable>
         </View>
-        <Activity entries={entries.slice(0, 3)} loading={syncing && !history} error={historyError} copy={copy} />
+        <Activity entries={entries.slice(0, 3)} loading={syncing && !history} error={historyError} open={openTransaction} copy={copy} />
       </> : tab === 'activity' ? <>
         <Text accessibilityRole="header" style={[shell.title, { color: colors.text }]}>Activity</Text>
-        {submitted !== '' && <Notice error={false}>Payment submitted. Tap its activity row to copy the transaction ID.</Notice>}
-        <Activity entries={entries} loading={syncing && !history} error={historyError} copy={copy} />
+        {submitted !== '' && <Notice error={false}>Payment submitted. Tap its activity row to open it in Explorer.</Notice>}
+        <Activity entries={entries} loading={syncing && !history} error={historyError} open={openTransaction} copy={copy} />
         {history?.objects.length === HISTORY_PAGE_SIZE && cursor !== 'end' &&
           <Button label="Load more" secondary loading={loadingMore} onPress={() => void nextPage()} />}
       </> : <>
@@ -287,13 +339,14 @@ export default function WalletScreen({
           </View>
         </View>
         {nodesError !== '' && <Notice>{nodesError}</Notice>}
-        <Button label="Add node" icon="plus" secondary onPress={() => setNodeEditor(null)} />
+        <Button label="Add node" icon="plus" secondary disabled={removingNode} onPress={() => setNodeEditor(null)} />
         {status.online > 0 && <Text style={{ color: colors.muted, fontSize: 13 }}>
           {liveSocket ? 'WebSocket live' : 'RPC polling'}
         </Text>}
         <View style={[shell.panel, { borderColor: colors.line, backgroundColor: colors.surface }]}>
           {status.nodes.map((node, index) => <NodeRow key={node.id} node={node} active={activeNode?.id === node.id} first={index === 0}
-            live={liveSocket !== null && node.websocket === liveSocket} edit={node.custom ? () => setNodeEditor(node) : undefined} />)}
+            live={liveSocket !== null && node.websocket === liveSocket} edit={node.custom ? () => setNodeEditor(node) : undefined}
+            remove={node.custom ? () => void removeNode(node.url) : undefined} changing={removingNode} />)}
         </View>
         <Text accessibilityRole="header" style={[shell.sectionTitle, styles.section, { color: colors.text }]}>About</Text>
         <View style={[shell.panel, { borderColor: colors.line, backgroundColor: colors.surface }]}>
@@ -317,23 +370,23 @@ export default function WalletScreen({
 
     {walletContent && <Text style={[styles.version, { color: colors.muted }]}>{version}</Text>}
     <View style={{ borderTopWidth: 1, borderColor: colors.line, backgroundColor: colors.bg }}>
-      <View style={[shell.width, shell.row, styles.tabs]} accessibilityRole="tablist">
-        {tabs.map(item => {
-          const selected = tab === item.id;
-          const ink = selected ? colors.accent : colors.muted;
-          return <Pressable key={item.id} onPress={() => openTab(item.id)} accessibilityRole="tab"
-            accessibilityState={{ selected }} style={styles.tab}>
-            <View style={[styles.tabIcon, { backgroundColor: selected ? colors.tint : 'transparent' }]}>
-              <Icon name={item.icon} size={21} color={ink} />
-            </View>
-            <Text style={{ color: ink, fontSize: 11, fontWeight: selected ? '700' : '500' }}>{item.label}</Text>
-          </Pressable>;
-        })}
+      <View style={[shell.width, shell.row, styles.tabs]}>
+        <View style={[shell.row, styles.tabSide]}>{tabs.slice(0, 2).map(renderTab)}</View>
+        <Pressable accessibilityRole="button" accessibilityLabel="Scan wallet QR code" onPress={() => setScreen('scan')}
+          style={({ pressed }) => [styles.scanTab, { opacity: pressed ? 0.72 : 1 }]}>
+          <View style={[styles.scanIcon, { backgroundColor: colors.accent }]}>
+            <Icon name="scan" size={24} color={colors.onAccent} />
+          </View>
+          <Text style={{ color: colors.accent, fontSize: 11, fontWeight: '700' }}>Scan</Text>
+        </Pressable>
+        <View style={[shell.row, styles.tabSide]}>{renderTab(tabs[2])}</View>
       </View>
     </View>
 
     {screen === 'receive' && <Receive address={address} close={() => setScreen(null)} />}
+    {screen === 'scan' && <ScanAddress close={() => setScreen(null)} onAddress={openSend} />}
     {screen === 'send' && <Send wallet={wallet} backup={backup} available={balance?.mature ?? 0n} remember={remember} network={network}
+      initialRecipient={scannedRecipient}
       close={() => setScreen(null)} done={hash => { setScreen(null); setSubmitted(hash); openTab('activity'); refresh(); }} />}
     {(screen === 'sign' || screen === 'verify') &&
       <MessageSheet mode={screen} backup={backup} walletKey={wallet.publicKey} close={() => setScreen(null)} />}
@@ -375,9 +428,9 @@ function BalanceCard({ balance, address, onCopy, networkStatus }: {
         <Text style={{ color: colors.mutedStrong, fontSize: 13, fontWeight: '600' }}>Total balance</Text>
         {networkStatus}
       </View>
-      <Text accessibilityLabel={balance ? formatAmount(balance.total, 2) + ' KRVN' : 'Balance unavailable'} adjustsFontSizeToFit
+      <Text accessibilityLabel={balance ? formatBalance(balance.total) + ' KRVN' : 'Balance unavailable'} adjustsFontSizeToFit
         minimumFontScale={0.5} numberOfLines={1} style={[styles.amount, { color: colors.text }]}>
-        {balance ? formatAmount(balance.total, 2) : '—'} <Text style={[styles.currency, { color: colors.accent }]}>KRVN</Text>
+        {balance ? formatBalance(balance.total) : '—'} <Text style={[styles.currency, { color: colors.accent }]}>KRVN</Text>
       </Text>
     </View>
     <Pressable onPress={onCopy} accessibilityRole="button" accessibilityLabel="Copy wallet address"
@@ -396,7 +449,7 @@ function BalancePart({ label, value }: { label: string; value?: bigint }) {
   const { colors } = useTheme();
   return <View style={{ flex: 1, gap: 5 }}>
     <Text style={{ color: colors.muted, fontSize: 12 }}>{label}</Text>
-    <Text style={{ color: colors.text, fontWeight: '600', fontSize: 14 }}>{value === undefined ? '—' : formatAmount(value, 2)}</Text>
+    <Text style={{ color: colors.text, fontWeight: '600', fontSize: 14 }}>{value === undefined ? '—' : formatBalance(value)}</Text>
   </View>;
 }
 
@@ -405,11 +458,12 @@ function activityLabels(entry: Entry) {
   const direction = amount === null ? 'Payment' : amount > 0n ? 'Received' : amount < 0n ? 'Sent' : 'Self transfer';
   const status = entry.status === 'unknown' ? 'Unconfirmed' : entry.status[0].toUpperCase() + entry.status.slice(1);
   const icon = amount !== null && amount > 0n ? 'arrowDown' : 'arrowUp';
-  const formatted = amount === null ? '' : (amount > 0n ? '+' : amount < 0n ? '−' : '') + formatAmount(amount < 0n ? -amount : amount) + ' KRVN';
+  const formatted = amount === null ? '' : (amount > 0n ? '+' : amount < 0n ? '−' : '') + formatBalance(amount < 0n ? -amount : amount) + ' KRVN';
   return { direction, status, icon, formatted } as const;
 }
 
-function Activity({ entries, loading, error, copy }: {
+function Activity({ entries, loading, error, open, copy }: {
+  open: (txid: string) => Promise<void>;
   entries: Entry[]; loading: boolean; error: string; copy: (value: string, message: string) => Promise<void>;
 }) {
   const { colors } = useTheme();
@@ -418,9 +472,11 @@ function Activity({ entries, loading, error, copy }: {
     {entries.length > 0 ? <View style={[shell.panel, { borderColor: colors.line, backgroundColor: colors.surface }]}>
       {entries.map((entry, index) => {
         const { direction, status, icon, formatted } = activityLabels(entry);
-        return <Pressable key={entry.tx_hash} accessibilityRole="button" accessibilityLabel={direction + ', ' + status + '. Copy transaction ID'}
-          onPress={() => void copy(entry.tx_hash, 'Transaction ID copied.')}
-          style={[shell.row, styles.tx, {
+        return <Pressable key={entry.tx_hash} accessibilityRole="link" accessibilityLabel={direction + ', ' + status + '. Open in Explorer'}
+          accessibilityHint="Long press to copy the transaction ID."
+          onPress={() => void open(entry.tx_hash)} onLongPress={() => void copy(entry.tx_hash, 'Transaction ID copied.')}
+          style={({ pressed }) => [shell.row, styles.tx, {
+            backgroundColor: pressed ? colors.raised : colors.surface,
             borderTopWidth: index ? 1 : 0, borderColor: colors.line,
           }]}>
           <View style={[styles.txIcon, { backgroundColor: colors.tint }]}><Icon name={icon} size={18} color={colors.accent} /></View>
@@ -441,8 +497,8 @@ function Activity({ entries, loading, error, copy }: {
   </>;
 }
 
-function NodeRow({ node, active, first, live, edit }: {
-  node: NodeStatus; active: boolean; first: boolean; live: boolean; edit?: () => void;
+function NodeRow({ node, active, first, live, edit, remove, changing }: {
+  node: NodeStatus; active: boolean; first: boolean; live: boolean; edit?: () => void; remove?: () => void; changing: boolean;
 }) {
   const { colors } = useTheme();
   const label = active ? 'Active' : {
@@ -459,9 +515,12 @@ function NodeRow({ node, active, first, live, edit }: {
       {node.websocket}
     </Text>}
     {node.height !== null && <Text style={{ color: colors.muted, fontSize: 12 }}>Block {node.height.toString()}</Text>}
-    {edit && <Pressable accessibilityRole="button" accessibilityLabel={'Edit node ' + node.name} onPress={edit} style={styles.editNode}>
-      <Text style={{ color: colors.accent, fontSize: 13, fontWeight: '700' }}>Edit node</Text>
-    </Pressable>}
+    {edit && remove && <View style={shell.split}>
+      <Pressable accessibilityRole="button" accessibilityLabel={'Edit node ' + node.name} onPress={edit} disabled={changing} style={styles.editNode}>
+        <Text style={{ color: colors.accent, fontSize: 13, fontWeight: '700' }}>Edit node</Text>
+      </Pressable>
+      <IconButton icon="trash" label={'Delete node ' + node.name} danger disabled={changing} onPress={remove} />
+    </View>}
   </View>;
 }
 
@@ -484,6 +543,9 @@ const styles = StyleSheet.create({
   address: { alignSelf: 'flex-start', gap: 7, borderWidth: 1, borderRadius: 20, paddingHorizontal: 10, paddingVertical: 8, minHeight: 37 },
   breakdown: { gap: 12, paddingTop: 12, borderTopWidth: 1 },
   tabs: { paddingHorizontal: 14, paddingTop: 6, paddingBottom: 4, gap: 8 },
+  tabSide: { flex: 1, flexBasis: 0 },
+  scanTab: { width: 62, alignItems: 'center', justifyContent: 'center', gap: 3 },
+  scanIcon: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
   tab: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 53, gap: 2 },
   tabIcon: { minWidth: 49, height: 29, alignItems: 'center', justifyContent: 'center', borderRadius: 10 },
   tx: { paddingHorizontal: 13, paddingVertical: 13, gap: 10, minHeight: 64 },

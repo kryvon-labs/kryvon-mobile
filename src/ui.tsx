@@ -22,9 +22,11 @@ const paths = {
   nodes: 'M4 4h6v6H4zM14 14h6v6h-6zM10 7h5a2 2 0 0 1 2 2v5M7 10v5a2 2 0 0 0 2 2h5',
   plus: 'M12 5v14M5 12h14',
   refresh: 'M20 11a8 8 0 1 0-2 6m2-12v6h-6',
+  scan: 'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5m3-3h10',
   settings: 'M4 7h16M4 17h16M8 4v6m8 4v6',
   sign: 'M4 20l4-.8L20 7l-3-3L5 16zM14 7l3 3M12 20h8',
   sun: 'M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4M16 12a4 4 0 1 0-8 0 4 4 0 0 0 8 0Z',
+  trash: 'M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5',
   wallet: 'M20 8V5H4v14h16v-3m-6-8h7v8h-7a4 4 0 0 1 0-8Zm2 4h.1',
 };
 export type IconName = keyof typeof paths;
@@ -44,16 +46,19 @@ export function Brand({ compact = false }: { compact?: boolean }) {
   </View>;
 }
 
-export function IconButton({ icon, label, onPress }: { icon: IconName; label: string; onPress: () => void }) {
+export function IconButton({ icon, label, onPress, danger, disabled }: {
+  icon: IconName; label: string; onPress: () => void; danger?: boolean; disabled?: boolean;
+}) {
   const { colors } = useTheme();
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress}
-    style={({ pressed }) => [styles.iconButton, { backgroundColor: pressed ? colors.raised : colors.surface, borderColor: colors.line }]}>
-    <Icon name={icon} color={colors.mutedStrong} />
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: !!disabled }} disabled={disabled} onPress={onPress}
+    style={({ pressed }) => [styles.iconButton, { backgroundColor: pressed ? colors.raised : colors.surface,
+      borderColor: colors.line, opacity: disabled ? 0.46 : 1 }]}>
+    <Icon name={icon} color={danger ? colors.error : colors.mutedStrong} />
   </Pressable>;
 }
 
-export function Button({ label, icon, disabled, loading, secondary, onPress }: {
-  label: string; icon?: IconName; disabled?: boolean; loading?: boolean; secondary?: boolean; onPress: () => void;
+export function Button({ label, icon, disabled, loading, secondary, invalid, onPress }: {
+  label: string; icon?: IconName; disabled?: boolean; loading?: boolean; secondary?: boolean; invalid?: boolean; onPress: () => void;
 }) {
   const { colors } = useTheme();
   const ink = secondary ? colors.text : colors.onAccent;
@@ -61,7 +66,7 @@ export function Button({ label, icon, disabled, loading, secondary, onPress }: {
     disabled={disabled || loading} onPress={onPress}
     style={({ pressed }) => [styles.button, {
       backgroundColor: secondary ? colors.surface : colors.accent,
-      borderColor: secondary ? colors.line : colors.accent,
+      borderColor: invalid ? colors.error : secondary ? colors.line : colors.accent,
       opacity: disabled ? 0.46 : pressed ? 0.78 : 1,
     }]}>
     {loading ? <ActivityIndicator color={ink} /> : icon && <Icon name={icon} size={19} color={ink} />}
@@ -69,15 +74,23 @@ export function Button({ label, icon, disabled, loading, secondary, onPress }: {
   </Pressable>;
 }
 
-export function Field({ label, ...props }: TextInputProps & { label: string }) {
+export function FieldError({ message }: { message?: string }) {
+  const { colors } = useTheme();
+  if (!message) return null;
+  return <Text accessibilityLiveRegion="polite" style={{ color: colors.error, fontSize: 12, lineHeight: 18 }}>{message}</Text>;
+}
+
+export function Field({ label, error, ...props }: TextInputProps & { label: string; error?: string }) {
   const { colors, isDark } = useTheme();
   return <View style={{ gap: 7 }}>
-    <Text style={[styles.label, { color: colors.mutedStrong }]}>{label}</Text>
-    <TextInput {...props} accessibilityLabel={label} keyboardAppearance={isDark ? 'dark' : 'light'}
+    <Text style={[styles.label, { color: error ? colors.error : colors.mutedStrong }]}>{label}</Text>
+    <TextInput {...props} accessibilityLabel={label} accessibilityHint={error || props.accessibilityHint}
+      keyboardAppearance={isDark ? 'dark' : 'light'}
       autoCapitalize="none" autoCorrect={false} placeholderTextColor={colors.muted}
       selectionColor={colors.accent} style={[styles.input, {
-        color: colors.text, borderColor: colors.line, backgroundColor: colors.surface,
+        color: colors.text, borderColor: error ? colors.error : colors.line, backgroundColor: colors.surface,
       }, props.style]} />
+    <FieldError message={error} />
   </View>;
 }
 

@@ -4,8 +4,8 @@ import { setStringAsync } from 'expo-clipboard';
 import qrcode from 'qrcode-generator';
 import Svg, { Path, Rect } from 'react-native-svg';
 import { MAINNET_GENESIS, type Network, type Payment } from './network';
-import { compactBody, formatAmount, lockFor, parseAmount, paymentTransaction, preparePayment, signingContext } from './protocol/transaction.mjs';
-import { hex, PUBLIC_KEY_BYTES, SIGNATURE_BYTES, unhex } from './protocol/encoding.mjs';
+import { compactBody, formatBalance, formatGroupedAmount, MIN_CELL, parseAmount, paymentTransaction, preparePayment, signingContext } from './protocol/transaction.mjs';
+import { hex, parseRecipientAddress, PUBLIC_KEY_BYTES, SIGNATURE_BYTES, unhex } from './protocol/encoding.mjs';
 import { mono, useTheme } from './theme';
 import { Button, errorText, Field, Notice, Sheet, shell } from './ui';
 import { signPayment, type Wallet } from './vault';
@@ -45,17 +45,18 @@ export function Receive({ address, close }: { address: string; close: () => void
   </Sheet>;
 }
 
-export function Send({ wallet, backup, available, network, close, remember, done }: {
-  wallet: Wallet; backup: string; available: bigint; network: Network;
+export function Send({ wallet, backup, available, network, initialRecipient = '', close, remember, done }: {
+  wallet: Wallet; backup: string; available: bigint; network: Network; initialRecipient?: string;
   close: () => void; remember: (hash: string) => Promise<void>; done: (hash: string) => void;
 }) {
   const { colors } = useTheme();
-  const [recipient, setRecipient] = useState('');
+  const [recipient, setRecipient] = useState(initialRecipient);
   const [amount, setAmount] = useState('');
   const [password, setPassword] = useState('');
   const [review, setReview] = useState<{ payment: Payment; node: string } | null>(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [fields, setFields] = useState<Partial<Record<'recipient' | 'amount' | 'password', string>>>({});
   const inFlight = useRef(false);
 
   async function perform(label: string, action: () => Promise<void>) {
@@ -66,7 +67,9 @@ export function Send({ wallet, backup, available, network, close, remember, done
     try {
       await action();
     } catch (error) {
-      setError(errorText(error));
+      const message = errorText(error);
+      if (review && /incorrect password|use a password/i.test(message)) setFields({ password: message });
+      else setError(message);
     } finally {
       inFlight.current = false;
       setBusy('');
@@ -75,16 +78,35 @@ export function Send({ wallet, backup, available, network, close, remember, done
   }
 
   function prepare() {
+    if (inFlight.current) return;
+    const errors: typeof fields = {};
+    let address = '';
+    let value = 0n;
+    try {
+      address = parseRecipientAddress(recipient);
+    } catch {
+      errors.recipient = 'Enter a valid Kryvon address.';
+    }
+    try {
+      value = parseAmount(amount.trim().replace(',', '.'));
+      if (value < MIN_CELL) errors.amount = 'Minimum amount is 0.73 KRVN.';
+    } catch (error) {
+      errors.amount = errorText(error);
+    }
+    setFields(errors);
+    setError('');
+    if (!address || errors.amount) return;
     void perform('Preparing payment', async () => {
-      const address = recipient.trim();
-      lockFor(address);
-      const value = parseAmount(amount.trim().replace(',', '.'));
-      setReview(await network.prepare(wallet.address, address.toLowerCase(), value));
+      setReview(await network.prepare(wallet.address, address, value));
     });
   }
 
   function broadcast() {
     if (!review) return;
+    if (Array.from(password).length < 8) {
+      setFields({ password: password ? 'Use at least 8 characters.' : 'Enter the wallet password.' });
+      return;
+    }
     const { payment, node } = review;
     void perform('Signing payment', async () => {
       const verified = preparePayment(payment.cells, wallet.address, payment.recipient, payment.amount, payment.feeRate, payment.fee);
@@ -108,21 +130,24 @@ export function Send({ wallet, backup, available, network, close, remember, done
     {review ? <>
       <View style={[shell.panel, styles.review, { backgroundColor: colors.surface, borderColor: colors.line }]}>
         <ReviewLine label="Recipient" value={review.payment.recipient} />
-        <ReviewLine label="Amount" value={formatAmount(review.payment.amount, 2) + ' KRVN'} />
-        <ReviewLine label="Network fee" value={formatAmount(review.payment.fee) + ' KRVN'} />
-        <ReviewLine label="Total" value={formatAmount(review.payment.amount + review.payment.fee, 2) + ' KRVN'} />
+        <ReviewLine label="Amount" value={formatGroupedAmount(review.payment.amount, 2) + ' KRVN'} />
+        <ReviewLine label="Network fee" value={formatGroupedAmount(review.payment.fee) + ' KRVN'} />
+        <ReviewLine label="Total" value={formatGroupedAmount(review.payment.amount + review.payment.fee, 2) + ' KRVN'} />
       </View>
-      <Field label="Wallet password" value={password} onChangeText={setPassword} editable={!busy} secureTextEntry maxLength={1024} />
+      <Field label="Wallet password" value={password} error={fields.password}
+        onChangeText={value => { setPassword(value); setFields({}); }} editable={!busy} secureTextEntry maxLength={1024} />
       {error !== '' && <Notice>{error}</Notice>}
-      <Button label={busy || 'Sign and send'} icon="arrowUp" loading={!!busy} disabled={!password} onPress={broadcast} />
+      <Button label={busy || 'Sign and send'} icon="arrowUp" loading={!!busy} onPress={broadcast} />
       <Button label="Edit payment" icon="back" secondary disabled={!!busy}
-        onPress={() => { setReview(null); setPassword(''); setError(''); }} />
+        onPress={() => { setReview(null); setPassword(''); setError(''); setFields({}); }} />
     </> : <>
-      <Field label="Recipient address" placeholder="kry1…" value={recipient} onChangeText={setRecipient} editable={!busy} maxLength={128} />
-      <Field label="Amount (KRVN)" placeholder="0.00" value={amount} onChangeText={setAmount} editable={!busy} keyboardType="decimal-pad" maxLength={30} />
-      <Text style={{ color: colors.muted, fontSize: 13 }}>Available {formatAmount(available, 2)} KRVN</Text>
+      <Field label="Recipient address" placeholder="kry1…" value={recipient} error={fields.recipient}
+        onChangeText={value => { setRecipient(value); setFields(errors => ({ ...errors, recipient: undefined })); }} editable={!busy} maxLength={128} />
+      <Field label="Amount (KRVN)" placeholder="0.00" value={amount} error={fields.amount}
+        onChangeText={value => { setAmount(value); setFields(errors => ({ ...errors, amount: undefined })); }} editable={!busy} keyboardType="decimal-pad" maxLength={30} />
+      <Text style={{ color: colors.muted, fontSize: 13 }}>Available {formatBalance(available)} KRVN</Text>
       {error !== '' && <Notice>{error}</Notice>}
-      <Button label={busy || 'Review payment'} icon="arrowUp" loading={!!busy} disabled={!amount || !recipient} onPress={prepare} />
+      <Button label={busy || 'Review payment'} icon="arrowUp" loading={!!busy} onPress={prepare} />
     </>}
   </Sheet>;
 }

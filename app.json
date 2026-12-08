@@ -14,6 +14,14 @@
     "android": {
       "package": "org.kryvon.wallet"
     },
-    "plugins": ["expo-secure-store", "./plugins/with-wallet-network.cjs"]
+    "plugins": [
+      "expo-secure-store",
+      ["expo-camera", {
+        "cameraPermission": "Allow Kryvon Wallet to scan wallet QR codes.",
+        "microphonePermission": false,
+        "recordAudioAndroid": false
+      }],
+      "./plugins/with-wallet-network.cjs"
+    ]
   }
 }

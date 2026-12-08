@@ -25,3 +25,9 @@ export function addressHash(address) {
   if (hash.length !== 32 || addressFromHash(hash) !== address.toLowerCase()) throw new Error('Invalid address encoding.');
   return hash;
 }
+
+export function parseRecipientAddress(value) {
+  const address = value.trim();
+  addressHash(address);
+  return address.toLowerCase();
+}

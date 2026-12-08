@@ -64,13 +64,25 @@ export function PasswordForm({ profile, change, close }: {
   const [password, setPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
+  const [fields, setFields] = useState<Partial<Record<'password' | 'newPassword' | 'confirmation', string>>>({});
   const { busy, error, run, closeWhenReady } = useWalletForm(close);
 
   function submit() {
+    const errors: typeof fields = {};
+    if (!password) errors.password = 'Enter the current password.';
+    if (Array.from(newPassword).length < 8) errors.newPassword = 'Use at least 8 characters.';
+    if (!confirmation || newPassword !== confirmation) {
+      errors.confirmation = confirmation ? 'New passwords do not match.' : 'Confirm the new password.';
+    }
+    setFields(errors);
+    if (Object.keys(errors).length) return;
     void run(async () => {
-      if (newPassword !== confirmation) throw new Error('New passwords do not match.');
       try {
         await change(password, newPassword);
+      } catch (error) {
+        const message = errorText(error);
+        if (/incorrect password|use a password/i.test(message)) setFields({ password: message });
+        else throw error;
       } finally {
         setPassword('');
         setNewPassword('');
@@ -81,13 +93,17 @@ export function PasswordForm({ profile, change, close }: {
 
   return <Sheet title="Change password" close={closeWhenReady}>
     <Text style={[shell.subtitle, { color: colors.muted }]}>{profile.name}</Text>
-    <Field label="Current password" value={password} onChangeText={setPassword} editable={!busy} secureTextEntry maxLength={1024} />
-    <Field label="New password" placeholder="At least 8 characters" value={newPassword} onChangeText={setNewPassword}
+    <Field label="Current password" value={password} error={fields.password}
+      onChangeText={value => { setPassword(value); setFields(errors => ({ ...errors, password: undefined })); }}
       editable={!busy} secureTextEntry maxLength={1024} />
-    <Field label="Confirm new password" value={confirmation} onChangeText={setConfirmation}
+    <Field label="New password" placeholder="At least 8 characters" value={newPassword} error={fields.newPassword}
+      onChangeText={value => { setNewPassword(value); setFields(errors => ({ ...errors, newPassword: undefined, confirmation: undefined })); }}
+      editable={!busy} secureTextEntry maxLength={1024} />
+    <Field label="Confirm new password" value={confirmation} error={fields.confirmation}
+      onChangeText={value => { setConfirmation(value); setFields(errors => ({ ...errors, confirmation: undefined })); }}
       editable={!busy} secureTextEntry maxLength={1024} />
     {error !== '' && <Notice>{error}</Notice>}
-    <Button label="Change password" icon="lock" disabled={!password || !newPassword || !confirmation} loading={busy} onPress={submit} />
+    <Button label="Change password" icon="lock" loading={busy} onPress={submit} />
   </Sheet>;
 }
 

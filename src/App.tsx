@@ -5,7 +5,7 @@ import WalletScreen from './WalletScreen';
 import { PasswordForm, RenameForm, WalletControls, WalletPicker, type WalletSetup } from './WalletManage';
 import { createNetwork, loadCustomNodes, saveCustomNodes, type CustomNode } from './network';
 import { dark, light, Theme, useTheme } from './theme';
-import { Brand, Button, errorText, Field, Icon, IconButton, Notice, shell, type IconName } from './ui';
+import { Brand, Button, errorText, Field, FieldError, Icon, IconButton, Notice, shell, type IconName } from './ui';
 import * as vault from './vault';
 
 export default function App() {
@@ -142,6 +142,7 @@ function Welcome({ mode, profile, notice, toggleTheme, switchWallet, setup, back
   const [file, setFile] = useState<{ name: string; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [fields, setFields] = useState<Partial<Record<'file' | 'name' | 'password' | 'confirmation', string>>>({});
   const inFlight = useRef(false);
   const adding = mode === 'create' || mode === 'import';
 
@@ -150,11 +151,12 @@ function Welcome({ mode, profile, notice, toggleTheme, switchWallet, setup, back
     inFlight.current = true;
     setBusy(true);
     setError('');
+    setFields(values => ({ ...values, file: undefined }));
     try {
       const selection = await vault.pickBackup();
       if (selection) setFile(selection);
     } catch (error) {
-      setError(errorText(error));
+      setFields(values => ({ ...values, file: errorText(error) }));
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -162,18 +164,35 @@ function Welcome({ mode, profile, notice, toggleTheme, switchWallet, setup, back
   }
 
   async function submit() {
-    if (inFlight.current || (mode === 'import' && !file)) return;
-    if (mode === 'create' && password !== confirmation) {
-      setError('Passwords do not match.');
-      return;
+    if (inFlight.current) return;
+    const errors: typeof fields = {};
+    if (mode === 'import' && !file) errors.file = 'Choose an encrypted wallet backup.';
+    if (adding && !name.trim()) errors.name = 'Enter a name for this wallet.';
+    if (!password) {
+      errors.password = 'Enter the wallet password.';
+    } else if (Array.from(password).length < 8) {
+      errors.password = 'Use at least 8 characters.';
     }
+    if (mode === 'create' && (!confirmation || password !== confirmation)) {
+      errors.confirmation = confirmation ? 'Passwords do not match.' : 'Confirm your password.';
+    }
+    setError('');
+    setFields(errors);
+    if (Object.keys(errors).length) return;
     inFlight.current = true;
     setBusy(true);
     setError('');
     try {
       await submitWallet(name, password, mode === 'import' ? file!.text : null);
     } catch (error) {
-      setError(errorText(error));
+      const message = errorText(error);
+      if (/incorrect password|use a password/i.test(message)) {
+        setFields({ password: message });
+      } else if (mode === 'import' && /unsupported or damaged|wallet json|already loaded/i.test(message)) {
+        setFields({ file: message });
+      } else {
+        setError(message);
+      }
     } finally {
       inFlight.current = false;
       setPassword('');
@@ -183,6 +202,7 @@ function Welcome({ mode, profile, notice, toggleTheme, switchWallet, setup, back
   }
 
   const entry = mode === 'entry';
+  const nameError = fields.name ?? (mode === 'import' && file && !name.trim() ? 'Enter a name for this wallet.' : undefined);
   const title = { entry: 'Kryvon Wallet', create: 'Create wallet', import: 'Import wallet', unlock: 'Unlock wallet' }[mode];
 
   return <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -210,17 +230,21 @@ function Welcome({ mode, profile, notice, toggleTheme, switchWallet, setup, back
         <EntryOption icon="download" title="Import a wallet" detail="Restore an encrypted backup" onPress={() => setup('import')} />
       </View> : <View style={styles.form}>
         {mode === 'unlock' && notice !== '' && <Notice error={false}>{notice}</Notice>}
-        {adding && <Field label="Wallet name" placeholder="e.g. Main wallet" value={name} onChangeText={setName}
+        {mode === 'import' && <View style={{ gap: 7 }}>
+          <Button label={file ? file.name : 'Choose backup file'} icon="file" secondary invalid={!!fields.file} disabled={busy} onPress={() => void choose()} />
+          <FieldError message={fields.file} />
+        </View>}
+        {adding && <Field label="Wallet name (required)" placeholder="e.g. Main wallet" value={name} error={nameError}
+          onChangeText={value => { setName(value); setFields(errors => ({ ...errors, name: undefined })); }}
           editable={!busy} maxLength={vault.WALLET_NAME_LIMIT} />}
-        {mode === 'import' && <Button label={file ? file.name : 'Choose backup file'} icon="file" secondary disabled={busy} onPress={() => void choose()} />}
         <Field label="Password" placeholder={mode === 'create' ? 'At least 8 characters' : 'Wallet password'} value={password}
-          onChangeText={setPassword} editable={!busy} secureTextEntry maxLength={1024} />
-        {mode === 'create' && <Field label="Confirm password" value={confirmation} onChangeText={setConfirmation}
+          error={fields.password} onChangeText={value => { setPassword(value); setFields(errors => ({ ...errors, password: undefined })); }}
+          editable={!busy} secureTextEntry maxLength={1024} />
+        {mode === 'create' && <Field label="Confirm password" value={confirmation} error={fields.confirmation}
+          onChangeText={value => { setConfirmation(value); setFields(errors => ({ ...errors, confirmation: undefined })); }}
           editable={!busy} secureTextEntry maxLength={1024} />}
         {error !== '' && <Notice>{error}</Notice>}
-        <Button label={title} icon="lock" loading={busy}
-          disabled={!password || (adding && !name.trim()) || (mode === 'create' && !confirmation) || (mode === 'import' && !file)}
-          onPress={() => void submit()} />
+        <Button label={title} icon="lock" loading={busy} onPress={() => void submit()} />
       </View>}
     </ScrollView>
   </KeyboardAvoidingView>;

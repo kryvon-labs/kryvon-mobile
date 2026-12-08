@@ -4,6 +4,8 @@ Android-first React Native wallet for Kryvon mainnet with light and near-black t
 
 The app creates and imports wallets, shows balances and activity, shares receive addresses as QR codes, and reviews and signs payments on the device. Sign and Verify below the balance use the web wallet's SQIsign message format. It uses Kryvon's existing Rust node JSON-RPC for chain data and signed transactions.
 
+Tap **Scan** in the bottom navigation to fill the Send recipient from a Kryvon address QR code. Tap a transaction to view it in Kryvon Explorer.
+
 ## Android
 
 Install Node.js 22.13 or later, JDK 17, Android SDK 36, NDK 27.1.12297006, SDK CMake 3.22.1, and Rustup. Set `JAVA_HOME` to JDK 17 and `ANDROID_HOME` to your Android SDK directory. Use an Android 7.0+ arm64 device or a 64-bit emulator.

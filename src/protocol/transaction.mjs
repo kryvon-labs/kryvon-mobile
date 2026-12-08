@@ -5,6 +5,7 @@ export const MAX_U64 = (1n << 64n) - 1n;
 export const LOCK_CODE_HASH = '0x0ab222ccd15b0160e2113b036ffe7a0d4cbcb40ac2fe7454194f381a33bd0d65';
 const MAX_U32 = 0xffffffffn;
 const PROOF_BYTES = PUBLIC_KEY_BYTES + SIGNATURE_BYTES;
+const groupWhole = value => value.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 export function checked(value) {
   if (typeof value !== 'bigint' || value < 0n || value > MAX_U64) throw new Error('Amount exceeds the supported range.');
   return value;
@@ -27,7 +28,10 @@ export function formatAmount(value, minimumDecimals = 0) {
 export function formatBalance(value) {
   const quarksPerCent = UNIT / 100n;
   const cents = (checked(value) + quarksPerCent / 2n) / quarksPerCent;
-  return (cents / 100n).toLocaleString('en-US') + '.' + (cents % 100n).toString().padStart(2, '0');
+  return groupWhole(cents / 100n) + '.' + (cents % 100n).toString().padStart(2, '0');
+}
+export function formatGroupedAmount(value, minimumDecimals = 0) {
+  return formatAmount(value, minimumDecimals).replace(/^\d+/, groupWhole);
 }
 export function lockFor(address) { return { code_hash: LOCK_CODE_HASH, hash_type: 'data', args: hex(addressHash(address)) }; }
 export function validateCell(cell, lock) {

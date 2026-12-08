@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { customNode, type CustomNode } from './network';
+import type { CustomNode } from './network';
+import { normalizeEndpoint } from './protocol/nodes.mjs';
 import { mono, useTheme } from './theme';
 import { Button, errorText, Field, IconButton, Notice, Sheet, shell } from './ui';
 
@@ -12,24 +13,38 @@ export function NodeEditor({ node, nodes, save, close }: {
   const [websocket, setWebsocket] = useState(node?.websocket ?? '');
   const [help, setHelp] = useState(false);
   const [error, setError] = useState('');
+  const [fields, setFields] = useState<Partial<Record<'rpc' | 'websocket', string>>>({});
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
 
-  async function update(remove = false) {
+  async function update() {
     if (inFlight.current) return;
+    const errors: typeof fields = {};
+    let url = '';
+    let socket: string | null = null;
+    try {
+      url = normalizeEndpoint(rpc);
+      if (nodes.some(item => item.url === url && item.url !== node?.url)) {
+        errors.rpc = 'This RPC address is already saved. Edit its node to change the WebSocket address.';
+      }
+    } catch (error) {
+      errors.rpc = errorText(error);
+    }
+    try {
+      if (websocket.trim()) socket = normalizeEndpoint(websocket, true);
+    } catch (error) {
+      errors.websocket = errorText(error);
+    }
+    setFields(errors);
+    setError('');
+    if (!url || Object.keys(errors).length) return;
+
     inFlight.current = true;
     setBusy(true);
     setError('');
     try {
-      if (remove && node) {
-        await save(nodes.filter(item => item.url !== node.url));
-      } else {
-        const next = customNode(rpc, websocket);
-        if (nodes.some(item => item.url === next.url && item.url !== node?.url)) {
-          throw new Error('This RPC address is already saved. Edit its node to change the WebSocket address.');
-        }
-        await save(node ? nodes.map(item => item.url === node.url ? next : item) : [...nodes, next]);
-      }
+      const next = { url, websocket: socket };
+      await save(node ? nodes.map(item => item.url === node.url ? next : item) : [...nodes, next]);
     } catch (error) {
       setError(errorText(error));
     } finally {
@@ -44,13 +59,14 @@ export function NodeEditor({ node, nodes, save, close }: {
       <IconButton icon="help" label="Node setup instructions" onPress={() => setHelp(!help)} />
     </View>
     {help && <NodeInstructions />}
-    <Field label="RPC address" placeholder="192.168.1.10:8114" value={rpc}
-      onChangeText={setRpc} keyboardType="url" editable={!busy} maxLength={512} />
-    <Field label="WebSocket address (optional)" placeholder="192.168.1.10:28114" value={websocket}
-      onChangeText={setWebsocket} keyboardType="url" editable={!busy} maxLength={512} />
+    <Field label="RPC address" placeholder="192.168.1.10:8114" value={rpc} error={fields.rpc}
+      onChangeText={value => { setRpc(value); setFields(errors => ({ ...errors, rpc: undefined })); }}
+      keyboardType="url" editable={!busy} maxLength={512} />
+    <Field label="WebSocket address (optional)" placeholder="192.168.1.10:28114" value={websocket} error={fields.websocket}
+      onChangeText={value => { setWebsocket(value); setFields(errors => ({ ...errors, websocket: undefined })); }}
+      keyboardType="url" editable={!busy} maxLength={512} />
     {error !== '' && <Notice>{error}</Notice>}
-    <Button label="Save node" disabled={!rpc.trim()} loading={busy} onPress={() => void update()} />
-    {node && <Button label="Remove node" secondary disabled={busy} onPress={() => void update(true)} />}
+    <Button label="Save node" loading={busy} onPress={() => void update()} />
   </Sheet>;
 }
 
