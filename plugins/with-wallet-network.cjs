@@ -14,7 +14,7 @@ module.exports = function withWalletNetwork(config) {
   });
 
   config = withDangerousMod(config, ['android', async mod => {
-    const domains = hosts.map(host => '    <domain>' + host + '</domain>').join('\n');
+    const domains = hosts.map(host => '    <domain includeSubdomains="false">' + host + '</domain>').join('\n');
     const whitelist = '<network-security-config>\n  <domain-config cleartextTrafficPermitted="true">\n'
       + domains + '\n  </domain-config>\n</network-security-config>\n';
     const debug = '<network-security-config>\n  <base-config cleartextTrafficPermitted="true"/>\n</network-security-config>\n';
