@@ -1,0 +1,159 @@
+name: Test and release Kryvon Wallet
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CI: 'true'
+  EXPO_NO_TELEMETRY: '1'
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify release tag
+        if: github.ref_type == 'tag'
+        run: |
+          [[ $GITHUB_REF_NAME =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install dependencies
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          npm ci
+      - name: Check TypeScript and test the wallet
+        run: |
+          npm run typecheck
+          npm test
+          npm run test:rust
+
+  android:
+    needs: checks
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install Android and Rust targets
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          printf 'JAVA_HOME=%s\n' "$JAVA_HOME" >> "$GITHUB_ENV"
+          printf '%s/bin\n' "$JAVA_HOME" >> "$GITHUB_PATH"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          set +o pipefail
+          yes | "$sdkmanager" --licenses >/dev/null
+          set -o pipefail
+          "$sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup target add --toolchain 1.95.0 aarch64-linux-android x86_64-linux-android
+          npm ci
+      - name: Set Android build version
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const config = JSON.parse(readFileSync('app.json', 'utf8'));
+          config.expo.android.versionCode = Number(process.env.GITHUB_RUN_NUMBER) + 1;
+          if (process.env.GITHUB_REF_TYPE === 'tag') config.expo.version = process.env.GITHUB_REF_NAME.slice(1);
+          writeFileSync('app.json', JSON.stringify(config, null, 2) + '\n');
+          NODE
+      - name: Build Android APK
+        run: |
+          npm exec -- expo prebuild --platform android --no-install
+          cd android
+          ./gradlew --no-daemon :app:assembleRelease
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-build
+          path: android/app/build/outputs/apk/release/app-release.apk
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    needs: android
+    if: github.event_name == 'push' && github.repository == 'kryvon-labs/kryvon-mobile'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: android-build
+          path: build
+      - name: Install Android signing tools
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
+      - name: Sign and verify the APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          [[ -n $ANDROID_KEYSTORE_BASE64 && -n $ANDROID_KEYSTORE_PASSWORD ]]
+          umask 077
+          keystore=$(mktemp "$RUNNER_TEMP/kryvon-wallet.XXXXXX")
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          mkdir releases
+          "$apksigner" sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias kryvon-wallet \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --out releases/kryvon-wallet-android.apk build/app-release.apk
+          "$apksigner" verify --verbose releases/kryvon-wallet-android.apk
+          cd releases
+          sha256sum kryvon-wallet-android.apk > kryvon-wallet-android.apk.sha256
+      - name: Publish Android release
+        run: |
+          (
+            cd releases
+            sha256sum --check kryvon-wallet-android.apk.sha256
+          )
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            tag=$GITHUB_REF_NAME
+            title="Kryvon Wallet $tag"
+            flags=(--verify-tag)
+            latest=true
+          else
+            tag="main-$GITHUB_SHA"
+            title="Kryvon Wallet preview (${GITHUB_SHA:0:7})"
+            flags=(--prerelease --target "$GITHUB_SHA")
+            latest=false
+          fi
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
+            [[ $draft == true ]] || exit 0
+          else
+            gh release create "$tag" --draft --title "$title" --notes "Built from commit $GITHUB_SHA." "${flags[@]}"
+          fi
+          gh release upload "$tag" releases/kryvon-wallet-android.apk releases/kryvon-wallet-android.apk.sha256 --clobber
+          gh release edit "$tag" --draft=false --latest="$latest"

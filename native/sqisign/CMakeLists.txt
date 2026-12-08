@@ -38,8 +38,8 @@ function(record_archives target)
     if(target IN_LIST recorded)
         return()
     endif()
-    # Build ordinary Android objects so the NDK emits emulated TLS for API 24.
-    if(ANDROID)
+    # Keep native archives linkable by the Android NDK and Rust's Linux linker.
+    if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION OFF)
     endif()
     set_property(GLOBAL APPEND PROPERTY SQISIGN_RECORDED_ARCHIVES "${target}")
