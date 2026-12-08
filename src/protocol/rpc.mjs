@@ -36,13 +36,11 @@ export async function readJson(response, limit = 1048576) {
 }
 const loopback = new Set(['localhost', '127.0.0.1', '[::1]']);
 export function rpcEndpoint(url, websocket = false, { allowRemotePlaintext = false } = {}) {
-  const page = globalThis.location;
-  const endpoint = new URL(url, page?.origin || 'http://localhost');
-  const devTransport = allowRemotePlaintext && (!page || (page.protocol === 'http:' && loopback.has(page.hostname)));
+  const endpoint = new URL(url);
   const secure = endpoint.protocol === (websocket ? 'wss:' : 'https:');
-  const plaintext = endpoint.protocol === (websocket ? 'ws:' : 'http:') && (loopback.has(endpoint.hostname) || devTransport);
+  const plaintext = endpoint.protocol === (websocket ? 'ws:' : 'http:') && (loopback.has(endpoint.hostname) || allowRemotePlaintext);
   if (endpoint.username || endpoint.password || endpoint.hash || endpoint.search || (!secure && !plaintext)) {
-    throw new Error(`Use ${websocket ? 'WSS' : 'HTTPS'} or a loopback ${websocket ? 'WS' : 'HTTP'} endpoint without credentials or query parameters. Run npm run dev to use a remote plaintext node locally.`);
+    throw new Error(`Use a valid ${websocket ? 'WS or WSS' : 'HTTP or HTTPS'} endpoint without credentials or query parameters.`);
   }
   return endpoint;
 }

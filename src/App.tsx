@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import WalletScreen from './WalletScreen';
+import { PasswordForm, RenameForm, WalletControls, WalletPicker, type WalletSetup } from './WalletManage';
+import { createNetwork, loadCustomNodes, saveCustomNodes, type CustomNode } from './network';
 import { dark, light, Theme, useTheme } from './theme';
 import { Brand, Button, errorText, Field, Icon, IconButton, Notice, shell, type IconName } from './ui';
 import * as vault from './vault';
@@ -10,71 +12,142 @@ export default function App() {
   return <SafeAreaProvider><WalletApp /></SafeAreaProvider>;
 }
 
+type Mode = 'entry' | 'unlock' | WalletSetup;
+type Panel = 'wallets' | 'password' | 'rename' | null;
+
 function WalletApp() {
   const [isDark, setDark] = useState(true);
-  const [backup, setBackup] = useState<string | null>();
-  const [wallet, setWallet] = useState<vault.Wallet | null>(null);
+  const [wallets, setWallets] = useState<vault.Wallets>();
+  const [opened, setOpened] = useState<vault.OpenWallet | null>(null);
+  const [setup, setSetup] = useState<WalletSetup | null>(null);
+  const [panel, setPanel] = useState<Panel>(null);
+  const [lockNotice, setLockNotice] = useState('');
+  const [customNodes, setCustomNodes] = useState<CustomNode[]>([]);
+  const [nodesError, setNodesError] = useState('');
   const [storageError, setStorageError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const colors = isDark ? dark : light;
+  const profile = wallets?.profiles.find(item => item.address === wallets.active);
+  const session = opened && profile?.address === opened.wallet.address ? opened : null;
+  const mode = setup ?? (profile ? 'unlock' : 'entry');
+  const network = useMemo(() => createNetwork(customNodes), [customNodes]);
 
   useEffect(() => {
     let active = true;
-    vault.loadWallet().then(value => { if (active) setBackup(value); })
+    vault.loadWallets().then(value => { if (active) setWallets(value); })
       .catch(error => { if (active) setStorageError(errorText(error)); });
     vault.loadTheme().then(value => { if (active && value === 'light') setDark(false); }).catch(() => {});
     return () => { active = false; };
   }, [attempt]);
+
+  useEffect(() => {
+    let active = true;
+    loadCustomNodes().then(nodes => { if (active) setCustomNodes(nodes); })
+      .catch(error => { if (active) setNodesError(errorText(error)); });
+    return () => { active = false; };
+  }, []);
+
+  async function updateNodes(nodes: CustomNode[]) {
+    await saveCustomNodes(nodes);
+    setCustomNodes(nodes);
+    setNodesError('');
+  }
 
   function toggleTheme() {
     setDark(!isDark);
     void vault.saveTheme(!isDark).catch(() => {});
   }
 
-  function onOpened(result: { wallet: vault.Wallet; backup: string }) {
-    setBackup(result.backup);
-    setWallet(result.wallet);
+  function startSetup(next: WalletSetup) {
+    setPanel(null);
+    setSetup(next);
   }
+
+  function lock(message = '') {
+    setOpened(null);
+    setPanel(null);
+    setLockNotice(message);
+  }
+
+  async function submit(name: string, password: string, text: string | null) {
+    if (!wallets) return;
+    if (mode === 'unlock' && profile) {
+      setOpened(await vault.unlockWallet(profile, password));
+    } else if (setup) {
+      const result = await vault.addWallet(wallets, name, password, text);
+      setWallets(result.wallets);
+      setOpened(result.opened);
+      setSetup(null);
+    }
+    setLockNotice('');
+  }
+
+  async function select(address: string) {
+    if (!wallets) return;
+    const next = await vault.selectWallet(wallets, address);
+    if (next.active !== wallets.active) lock();
+    setWallets(next);
+    setPanel(null);
+  }
+
+  const closePanel = () => setPanel(null);
+  const switchWallet = () => setPanel('wallets');
 
   return <Theme.Provider value={{ colors, isDark }}>
     <SafeAreaView style={[styles.root, { backgroundColor: colors.bg }]}>
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
-      {wallet && backup ? <WalletScreen key={wallet.address} wallet={wallet} backup={backup} toggleTheme={toggleTheme} lock={() => setWallet(null)} />
-        : backup === undefined ? <View style={[shell.width, styles.loading]}>
+      {!wallets ? <View style={[shell.width, styles.loading]}>
           {storageError ? <>
             <Notice>{storageError}</Notice>
             <Button label="Retry" onPress={() => { setStorageError(''); setAttempt(value => value + 1); }} />
           </> : <ActivityIndicator color={colors.accent} />}
         </View>
-        : <Welcome backup={backup} toggleTheme={toggleTheme} onOpened={onOpened} />}
+        : profile && session && !setup
+          ? <WalletScreen key={profile.address} wallet={session.wallet} backup={session.backup}
+            name={profile.name} switchWallet={switchWallet} toggleTheme={toggleTheme}
+            lock={() => lock()} changePassword={() => setPanel('password')} renameWallet={() => setPanel('rename')}
+            network={network} customNodes={customNodes} updateNodes={updateNodes} nodesError={nodesError} />
+          : <Welcome key={mode + ':' + (profile?.address ?? '')} mode={mode} profile={profile}
+            notice={lockNotice} toggleTheme={toggleTheme} switchWallet={switchWallet}
+            setup={startSetup} back={() => setSetup(null)} submitWallet={submit} />}
+      {panel === 'wallets' && wallets && <WalletPicker wallets={wallets} select={select} setup={startSetup} close={closePanel} />}
+      {panel === 'password' && profile && session && <PasswordForm profile={profile} close={closePanel}
+        change={async (password, newPassword) => {
+          await vault.changePassword(profile, password, newPassword);
+          lock('Password updated. Unlock with your new password.');
+        }} />}
+      {panel === 'rename' && wallets && profile && session && <RenameForm profile={profile} close={closePanel}
+        rename={async name => {
+          setWallets(await vault.renameWallet(wallets, name));
+          closePanel();
+        }} />}
     </SafeAreaView>
   </Theme.Provider>;
 }
 
-type Mode = 'entry' | 'create' | 'import' | 'unlock';
-
-function Welcome({ backup, toggleTheme, onOpened }: {
-  backup: string | null;
+function Welcome({ mode, profile, notice, toggleTheme, switchWallet, setup, back, submitWallet }: {
+  mode: Mode;
+  profile?: vault.WalletProfile;
+  notice: string;
   toggleTheme: () => void;
-  onOpened: (result: { wallet: vault.Wallet; backup: string }) => void;
+  switchWallet: () => void;
+  setup: (mode: WalletSetup) => void;
+  back: () => void;
+  submitWallet: (name: string, password: string, text: string | null) => Promise<void>;
 }) {
-  const { colors, isDark } = useTheme();
-  const [mode, setMode] = useState<Mode>(backup ? 'unlock' : 'entry');
+  const { colors } = useTheme();
+  const [name, setName] = useState('');
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
   const [file, setFile] = useState<{ name: string; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-
-  function go(next: Mode) {
-    setMode(next);
-    setPassword('');
-    setConfirmation('');
-    setFile(null);
-    setError('');
-  }
+  const inFlight = useRef(false);
+  const adding = mode === 'create' || mode === 'import';
 
   async function choose() {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     setError('');
     try {
@@ -83,24 +156,26 @@ function Welcome({ backup, toggleTheme, onOpened }: {
     } catch (error) {
       setError(errorText(error));
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   }
 
   async function submit() {
-    if (busy || (mode === 'import' && !file)) return;
+    if (inFlight.current || (mode === 'import' && !file)) return;
     if (mode === 'create' && password !== confirmation) {
       setError('Passwords do not match.');
       return;
     }
+    inFlight.current = true;
     setBusy(true);
     setError('');
     try {
-      const result = await vault.openWallet(password, mode === 'import' ? file!.text : backup, mode !== 'unlock');
-      onOpened(result);
+      await submitWallet(name, password, mode === 'import' ? file!.text : null);
     } catch (error) {
       setError(errorText(error));
     } finally {
+      inFlight.current = false;
       setPassword('');
       setConfirmation('');
       setBusy(false);
@@ -112,10 +187,11 @@ function Welcome({ backup, toggleTheme, onOpened }: {
 
   return <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     <View style={[shell.width, shell.split, styles.header]}>
-      {mode === 'create' || mode === 'import'
-        ? <IconButton icon="back" label="Back" onPress={() => { if (!busy) go('entry'); }} />
+      {adding
+        ? <IconButton icon="back" label="Back" onPress={() => { if (!inFlight.current) back(); }} />
         : <Brand />}
-      <IconButton icon={isDark ? 'sun' : 'moon'} label={isDark ? 'Use light theme' : 'Use dark theme'} onPress={toggleTheme} />
+      <WalletControls name={mode === 'unlock' ? profile?.name : undefined} toggleTheme={toggleTheme}
+        switchWallet={switchWallet} disabled={busy} />
     </View>
     <ScrollView contentContainerStyle={[shell.width, styles.content]} keyboardShouldPersistTaps="handled">
       <View style={[styles.heroIcon, { backgroundColor: colors.tint, borderColor: colors.ring }]}>
@@ -125,11 +201,17 @@ function Welcome({ backup, toggleTheme, onOpened }: {
         <Text accessibilityRole="header" style={[shell.title, { color: colors.text }]}>{title}</Text>
         {mode === 'create' && <Text style={[shell.subtitle, { color: colors.muted }]}>Choose a password to encrypt your wallet backup.</Text>}
         {mode === 'import' && <Text style={[shell.subtitle, { color: colors.muted }]}>Open an encrypted Kryvon wallet JSON backup.</Text>}
+        {mode === 'unlock' && profile && <Text style={[shell.subtitle, { color: colors.muted }]}>
+          {profile.name + ' · ' + profile.address.slice(0, 12) + '…' + profile.address.slice(-7)}
+        </Text>}
       </View>
       {entry ? <View style={styles.options}>
-        <EntryOption icon="plus" title="Create a wallet" detail="Generate a new Kryvon address" onPress={() => go('create')} />
-        <EntryOption icon="download" title="Import a wallet" detail="Restore an encrypted backup" onPress={() => go('import')} />
+        <EntryOption icon="plus" title="Create a wallet" detail="Generate a new Kryvon address" onPress={() => setup('create')} />
+        <EntryOption icon="download" title="Import a wallet" detail="Restore an encrypted backup" onPress={() => setup('import')} />
       </View> : <View style={styles.form}>
+        {mode === 'unlock' && notice !== '' && <Notice error={false}>{notice}</Notice>}
+        {adding && <Field label="Wallet name" placeholder="e.g. Main wallet" value={name} onChangeText={setName}
+          editable={!busy} maxLength={vault.WALLET_NAME_LIMIT} />}
         {mode === 'import' && <Button label={file ? file.name : 'Choose backup file'} icon="file" secondary disabled={busy} onPress={() => void choose()} />}
         <Field label="Password" placeholder={mode === 'create' ? 'At least 8 characters' : 'Wallet password'} value={password}
           onChangeText={setPassword} editable={!busy} secureTextEntry maxLength={1024} />
@@ -137,7 +219,8 @@ function Welcome({ backup, toggleTheme, onOpened }: {
           editable={!busy} secureTextEntry maxLength={1024} />}
         {error !== '' && <Notice>{error}</Notice>}
         <Button label={title} icon="lock" loading={busy}
-          disabled={!password || (mode === 'create' && !confirmation) || (mode === 'import' && !file)} onPress={() => void submit()} />
+          disabled={!password || (adding && !name.trim()) || (mode === 'create' && !confirmation) || (mode === 'import' && !file)}
+          onPress={() => void submit()} />
       </View>}
     </ScrollView>
   </KeyboardAvoidingView>;

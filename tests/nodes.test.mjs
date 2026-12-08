@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { addressFromHash } from '../src/protocol/encoding.mjs';
-import { createNodePool, MAINNET_GENESIS } from '../src/protocol/nodes.mjs';
+import { createNodePool, MAINNET_GENESIS, normalizeEndpoint } from '../src/protocol/nodes.mjs';
 
 const nodes = [
   { id: 'primary', name: 'Primary', url: 'http://163.192.155.221:8114' },
@@ -10,6 +10,19 @@ const nodes = [
 ];
 const address = addressFromHash(new Uint8Array(32));
 const hash = '0x' + 'ab'.repeat(32);
+
+test('accepts IP and port, IPv6, and full RPC or WebSocket URLs', () => {
+  assert.equal(normalizeEndpoint('192.168.1.10:8114'), 'http://192.168.1.10:8114/');
+  assert.equal(normalizeEndpoint('192.168.1.10:80'), 'http://192.168.1.10/');
+  assert.equal(normalizeEndpoint('[fd00::1]'), 'http://[fd00::1]:8114/');
+  assert.equal(normalizeEndpoint('https://node.example/rpc'), 'https://node.example/rpc');
+  assert.equal(normalizeEndpoint('192.168.1.10', true), 'ws://192.168.1.10:28114/');
+  assert.equal(normalizeEndpoint('wss://node.example/ws', true), 'wss://node.example/ws');
+  for (const value of ['', 'file:///tmp/node', 'https://user:pass@node.example', 'https://node.example/?query', '192.168.1.10:0']) {
+    assert.throws(() => normalizeEndpoint(value), /Enter an address/);
+  }
+  assert.throws(() => normalizeEndpoint('https://node.example/ws', true), /Enter an address/);
+});
 
 function mock(onRequest) {
   return async (url, { body }) => {

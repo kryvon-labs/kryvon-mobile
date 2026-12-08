@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
-import { ActivityIndicator, Image, Pressable, StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-native';
+import { ActivityIndicator, Image, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 import { useTheme } from './theme';
 
@@ -10,16 +11,19 @@ const paths = {
   back: 'm15 18-6-6 6-6',
   check: 'm5 12 4 4L19 6',
   chevron: 'm9 18 6-6-6-6',
+  chevronDown: 'm6 9 6 6 6-6',
   close: 'm6 6 12 12M18 6 6 18',
   copy: 'M8 8h12v12H8zM16 8V4H4v12h4',
   download: 'M12 3v12m-5-5 5 5 5-5M5 17v4h14v-4',
   file: 'M13 3H6v18h12V8l-5-5Zm0 0v5h5M9 13h6m-6 4h6',
+  help: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM9.5 9a2.5 2.5 0 1 1 4 2c-1 .7-1.5 1.2-1.5 2.5M12 17h.01',
   lock: 'M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4m-4 8v-4',
   moon: 'M20 15A8.5 8.5 0 0 1 9 4a8.5 8.5 0 1 0 11 11Z',
   nodes: 'M4 4h6v6H4zM14 14h6v6h-6zM10 7h5a2 2 0 0 1 2 2v5M7 10v5a2 2 0 0 0 2 2h5',
   plus: 'M12 5v14M5 12h14',
   refresh: 'M20 11a8 8 0 1 0-2 6m2-12v6h-6',
   settings: 'M4 7h16M4 17h16M8 4v6m8 4v6',
+  sign: 'M4 20l4-.8L20 7l-3-3L5 16zM14 7l3 3M12 20h8',
   sun: 'M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4M16 12a4 4 0 1 0-8 0 4 4 0 0 0 8 0Z',
   wallet: 'M20 8V5H4v14h16v-3m-6-8h7v8h-7a4 4 0 0 1 0-8Zm2 4h.1',
 };
@@ -84,6 +88,23 @@ export function Notice({ children, error = true }: { children: ReactNode; error?
   </View>;
 }
 
+export function Sheet({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
+  const { colors } = useTheme();
+  return <Modal visible animationType="slide" onRequestClose={close} statusBarTranslucent>
+    <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <View style={[shell.width, shell.split, styles.sheetHeader]}>
+          <Text accessibilityRole="header" style={[shell.sectionTitle, { color: colors.text }]}>{title}</Text>
+          <IconButton icon="close" label="Close" onPress={close} />
+        </View>
+        <ScrollView contentContainerStyle={[shell.width, styles.sheetBody]} keyboardShouldPersistTaps="handled">
+          {children}
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  </Modal>;
+}
+
 export function errorText(error: unknown) {
   return error instanceof Error ? error.message : 'Wallet operation failed.';
 }
@@ -99,6 +120,8 @@ export const shell = StyleSheet.create({
 });
 
 const styles = StyleSheet.create({
+  sheetHeader: { paddingHorizontal: 22, paddingVertical: 13 },
+  sheetBody: { padding: 22, gap: 16 },
   brand: { flexDirection: 'row', alignItems: 'center', gap: 9 },
   mark: { width: 34, height: 34, borderRadius: 10 },
   brandText: { fontWeight: '700', letterSpacing: -0.7 },

@@ -1,13 +1,19 @@
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, AppState, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useState, type ReactNode } from 'react';
+import { ActivityIndicator, AppState, Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { setStringAsync } from 'expo-clipboard';
 import { LinearGradient } from 'expo-linear-gradient';
-import { network, type Balance, type Entry, type History, type NetworkStatus, type NodeStatus } from './network';
+import appConfig from '../app.json';
+import { MAINNET_GENESIS, type Balance, type CustomNode, type Entry, type History, type Network, type NodeStatus } from './network';
 import { HISTORY_PAGE_SIZE } from './protocol/rpc.mjs';
-import { formatAmount, MIN_CELL } from './protocol/transaction.mjs';
+import { formatAmount, lockFor, MIN_CELL } from './protocol/transaction.mjs';
+import { owned } from './protocol/activity.mjs';
+import { watchNodes } from './protocol/websocket.mjs';
+import { MessageSheet } from './Message';
+import { NodeEditor, NodeInstructions } from './NodeManage';
 import { Receive, Send } from './Transfer';
+import { WalletControls } from './WalletManage';
 import { mono, useTheme } from './theme';
-import { Brand, Button, errorText, Icon, IconButton, Notice, shell, type IconName } from './ui';
+import { Brand, Button, errorText, Icon, IconButton, Notice, Sheet, shell, type IconName } from './ui';
 import * as vault from './vault';
 
 const tabs = [
@@ -17,15 +23,28 @@ const tabs = [
 ] as const satisfies readonly { id: string; label: string; icon: IconName }[];
 
 type Tab = (typeof tabs)[number]['id'];
-type Screen = 'receive' | 'send' | null;
+type Screen = 'receive' | 'send' | 'sign' | 'verify' | null;
 const short = (value: string) => value.slice(0, 12) + '…' + value.slice(-7);
+const version = 'v' + appConfig.expo.version;
+const aboutLinks = [
+  { label: 'Website', detail: 'kryvon.org', url: 'https://kryvon.org/' },
+  { label: 'Email', detail: 'info@kryvon.com', url: 'mailto:info@kryvon.com' },
+  { label: 'Explorer', detail: 'explorer.kryvon.org', url: 'https://explorer.kryvon.org/' },
+];
 
-export default function WalletScreen({ wallet, backup, toggleTheme, lock }: {
-  wallet: vault.Wallet; backup: string; toggleTheme: () => void; lock: () => void;
+export default function WalletScreen({
+  wallet, backup, name, switchWallet, toggleTheme, lock, changePassword, renameWallet,
+  network, customNodes, updateNodes, nodesError,
+}: {
+  wallet: vault.Wallet; backup: string; name: string; switchWallet: () => void; toggleTheme: () => void;
+  lock: () => void; changePassword: () => void; renameWallet: () => void;
+  network: Network; customNodes: CustomNode[]; updateNodes: (nodes: CustomNode[]) => Promise<void>; nodesError: string;
 }) {
-  const { colors, isDark } = useTheme();
+  const { colors } = useTheme();
   const [tab, setTab] = useState<Tab>('wallet');
   const [screen, setScreen] = useState<Screen>(null);
+  const [nodeEditor, setNodeEditor] = useState<CustomNode | null>();
+  const [nodeHelp, setNodeHelp] = useState(false);
   const [status, setStatus] = useState(network.snapshot);
   const [balance, setBalance] = useState<Balance | null>(null);
   const [history, setHistory] = useState<History | null>(null);
@@ -33,6 +52,9 @@ export default function WalletScreen({ wallet, backup, toggleTheme, lock }: {
   const [cursor, setCursor] = useState('');
   const [pending, setPending] = useState<string[]>([]);
   const [tracked, setTracked] = useState<Entry[]>([]);
+  const [events, setEvents] = useState<Entry[]>([]);
+  const [liveSocket, setLiveSocket] = useState<string | null>(null);
+  const [foreground, setForeground] = useState(AppState.currentState !== 'background' && AppState.currentState !== 'inactive');
   const [epoch, setEpoch] = useState(0);
   const [syncing, setSyncing] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -42,6 +64,7 @@ export default function WalletScreen({ wallet, backup, toggleTheme, lock }: {
   const [exporting, setExporting] = useState(false);
   const [submitted, setSubmitted] = useState('');
   const address = wallet.address;
+  const sockets = [...new Set(status.nodes.filter(node => node.state === 'ready' && node.websocket).map(node => node.websocket))].join('\n');
 
   useEffect(() => {
     let open = true;
@@ -51,10 +74,38 @@ export default function WalletScreen({ wallet, backup, toggleTheme, lock }: {
       if (AppState.currentState === 'active') setEpoch(value => value + 1);
     }, 30_000);
     const listener = AppState.addEventListener('change', state => {
+      setForeground(state === 'active');
       if (state === 'active') setEpoch(value => value + 1);
     });
     return () => { open = false; clearInterval(timer); listener.remove(); };
   }, [address]);
+
+  useEffect(() => {
+    setLiveSocket(null);
+    if (!foreground || !sockets) return;
+    const controller = new AbortController();
+    const lock = lockFor(address);
+    const publicKey = wallet.publicKey.slice(2);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function refresh() {
+      clearTimeout(timer);
+      timer = setTimeout(() => setEpoch(value => value + 1), 250);
+    }
+    const stop = watchNodes(sockets.split('\n'), MAINNET_GENESIS, {
+      ready: (url: string) => { setLiveSocket(url); refresh(); },
+      tip: refresh,
+      error: () => setLiveSocket(null),
+      transaction: (event: { record: { transaction: { hash: string; outputs: unknown[]; witnesses: string[] } }; status: string }) => {
+        const tx = event.record.transaction;
+        if (!tx.outputs.some(output => owned(output, lock)) && !tx.witnesses.some(witness => witness.includes(publicKey))) return;
+        setEvents(items => [{ tx_hash: tx.hash, block_number: null, status: event.status, amount: null },
+          ...items.filter(item => item.tx_hash !== tx.hash)].slice(0, 20));
+      },
+    }, controller.signal);
+    return () => { clearTimeout(timer); controller.abort(); stop(); };
+  }, [address, foreground, sockets, wallet.publicKey]);
+
+  useEffect(() => setStatus(network.snapshot()), [network]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -72,10 +123,11 @@ export default function WalletScreen({ wallet, backup, toggleTheme, lock }: {
           return;
         }
 
+        const hashes = [...new Set([...pending, ...events.map(entry => entry.tx_hash)])];
         const [amount, activity, sent] = await Promise.allSettled([
           network.read('summary', [address], signal),
           network.read('history', [address, ''], signal),
-          pending.length ? network.read('pending', [address, pending], signal) : Promise.resolve({ value: [] }),
+          hashes.length ? network.read('pending', [address, hashes], signal) : Promise.resolve({ value: [] }),
         ]);
         if (signal.aborted) return;
 
@@ -98,11 +150,16 @@ export default function WalletScreen({ wallet, backup, toggleTheme, lock }: {
     })();
 
     return () => controller.abort();
-  }, [address, epoch, pending]);
+  }, [address, epoch, events, network, pending]);
 
   const confirmed = [...(history?.objects ?? []), ...more];
   const byHash = new Map(confirmed.map(entry => [entry.tx_hash, entry]));
-  for (const entry of tracked) if (!byHash.has(entry.tx_hash)) byHash.set(entry.tx_hash, entry);
+  for (const entry of events) if (!byHash.has(entry.tx_hash)) byHash.set(entry.tx_hash, entry);
+  for (const entry of tracked) {
+    const current = byHash.get(entry.tx_hash);
+    if (!current || (current.status !== 'committed' && entry.status === 'committed')) byHash.set(entry.tx_hash, entry);
+    else if (current.amount === null && entry.amount !== null) byHash.set(entry.tx_hash, { ...current, amount: entry.amount });
+  }
   for (const hash of pending) {
     if (!byHash.has(hash)) byHash.set(hash, { tx_hash: hash, block_number: null, status: 'unknown', amount: null });
   }
@@ -165,6 +222,14 @@ export default function WalletScreen({ wallet, backup, toggleTheme, lock }: {
     setTab(next);
   }
 
+  async function openLink(url: string) {
+    try {
+      await Linking.openURL(url);
+    } catch (error) {
+      setNotice({ text: errorText(error), error: true });
+    }
+  }
+
   const activeNode = status.nodes.find(node => node.id === status.active);
   const canSend = !!balance && balance.mature >= MIN_CELL && status.online > 0 && !balanceError;
   const walletContent = tab === 'wallet';
@@ -172,27 +237,27 @@ export default function WalletScreen({ wallet, backup, toggleTheme, lock }: {
   return <View style={{ flex: 1 }}>
     <View style={[shell.width, shell.split, styles.header]}>
       <Brand compact />
-      <View style={[shell.row, { gap: 8 }]}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Mainnet nodes" onPress={() => openTab('settings')}
-          style={[shell.row, styles.networkStatus, { borderColor: colors.line, backgroundColor: colors.surface }]}>
-          <View style={[styles.dot, { backgroundColor: status.online ? colors.accent : colors.muted }]} />
-          <Text style={{ color: colors.mutedStrong, fontWeight: '600', fontSize: 12 }}>
-            {status.online ? 'Mainnet' : syncing ? 'Connecting' : 'Offline'}
-          </Text>
-        </Pressable>
-        <IconButton icon={isDark ? 'sun' : 'moon'} label={isDark ? 'Use light theme' : 'Use dark theme'} onPress={toggleTheme} />
-      </View>
+      <WalletControls name={name} switchWallet={switchWallet} toggleTheme={toggleTheme} disabled={exporting} />
     </View>
 
     <ScrollView key={tab} contentContainerStyle={[shell.width, styles.body]} keyboardShouldPersistTaps="handled"
       refreshControl={<RefreshControl refreshing={syncing} onRefresh={refresh} tintColor={colors.accent} colors={[colors.accent]} progressBackgroundColor={colors.surface} />}>
       {notice && <Notice error={notice.error}>{notice.text}</Notice>}
       {walletContent ? <>
-        <BalanceCard balance={balance} address={address} onCopy={() => void copy(address, 'Address copied.')} />
+        <BalanceCard balance={balance} address={address} onCopy={() => void copy(address, 'Address copied.')}
+          networkStatus={<Pressable accessibilityRole="button" accessibilityLabel="Mainnet nodes" onPress={() => openTab('settings')}
+            style={[shell.row, styles.networkStatus, { borderColor: colors.ring, backgroundColor: colors.surface }]}>
+            <View style={[styles.dot, { backgroundColor: status.online ? colors.accent : colors.muted }]} />
+            <Text style={{ color: colors.mutedStrong, fontWeight: '600', fontSize: 12 }}>
+              {status.online ? liveSocket ? 'Mainnet · Live' : 'Mainnet' : syncing ? 'Connecting' : 'Offline'}
+            </Text>
+          </Pressable>} />
         {balanceError !== '' && <Notice>{balance ? 'Showing the last synced balance. ' + balanceError : balanceError}</Notice>}
-        <View style={[shell.row, { gap: 11 }]}>
-          <View style={{ flex: 1 }}><Button label="Send" icon="arrowUp" disabled={!canSend} onPress={() => setScreen('send')} /></View>
-          <View style={{ flex: 1 }}><Button label="Receive" icon="arrowDown" secondary onPress={() => setScreen('receive')} /></View>
+        <View style={[shell.row, styles.actions]}>
+          <WalletAction label="Send" icon="arrowUp" primary disabled={!canSend} onPress={() => setScreen('send')} />
+          <WalletAction label="Receive" icon="arrowDown" onPress={() => setScreen('receive')} />
+          <WalletAction label="Sign" accessibilityLabel="Sign message" icon="sign" onPress={() => setScreen('sign')} />
+          <WalletAction label="Verify" accessibilityLabel="Verify signature" icon="check" onPress={() => setScreen('verify')} />
         </View>
         <View style={[shell.split, styles.section]}>
           <Text accessibilityRole="header" style={[shell.sectionTitle, { color: colors.text }]}>Recent activity</Text>
@@ -209,19 +274,48 @@ export default function WalletScreen({ wallet, backup, toggleTheme, lock }: {
           <Button label="Load more" secondary loading={loadingMore} onPress={() => void nextPage()} />}
       </> : <>
         <Text accessibilityRole="header" style={[shell.title, { color: colors.text }]}>Settings</Text>
-        <View style={[shell.split, styles.section]}>
-          <Text accessibilityRole="header" style={[shell.sectionTitle, { color: colors.text }]}>Mainnet nodes</Text>
-          <IconButton icon="refresh" label="Refresh nodes" onPress={refresh} />
-        </View>
-        <View style={[shell.panel, { borderColor: colors.line, backgroundColor: colors.surface }]}>
-          {status.nodes.map((node, index) => <NodeRow key={node.id} node={node} active={activeNode?.id === node.id} first={index === 0} />)}
-        </View>
         <Text accessibilityRole="header" style={[shell.sectionTitle, styles.section, { color: colors.text }]}>Wallet</Text>
+        <Button label="Change password" icon="lock" secondary disabled={exporting} onPress={changePassword} />
+        <Button label="Rename wallet" secondary disabled={exporting} onPress={renameWallet} />
         <Button label="Export encrypted backup" icon="download" secondary loading={exporting} onPress={() => void exportBackup()} />
         <Button label="Lock wallet" icon="lock" secondary disabled={exporting} onPress={lock} />
+        <View style={[shell.split, styles.section]}>
+          <Text accessibilityRole="header" style={[shell.sectionTitle, { color: colors.text }]}>Mainnet nodes</Text>
+          <View style={[shell.row, { gap: 8 }]}>
+            <IconButton icon="help" label="How to add a node" onPress={() => setNodeHelp(true)} />
+            <IconButton icon="refresh" label="Refresh nodes" onPress={refresh} />
+          </View>
+        </View>
+        {nodesError !== '' && <Notice>{nodesError}</Notice>}
+        <Button label="Add node" icon="plus" secondary onPress={() => setNodeEditor(null)} />
+        {status.online > 0 && <Text style={{ color: colors.muted, fontSize: 13 }}>
+          {liveSocket ? 'WebSocket live' : 'RPC polling'}
+        </Text>}
+        <View style={[shell.panel, { borderColor: colors.line, backgroundColor: colors.surface }]}>
+          {status.nodes.map((node, index) => <NodeRow key={node.id} node={node} active={activeNode?.id === node.id} first={index === 0}
+            live={liveSocket !== null && node.websocket === liveSocket} edit={node.custom ? () => setNodeEditor(node) : undefined} />)}
+        </View>
+        <Text accessibilityRole="header" style={[shell.sectionTitle, styles.section, { color: colors.text }]}>About</Text>
+        <View style={[shell.panel, { borderColor: colors.line, backgroundColor: colors.surface }]}>
+          <View style={[shell.split, styles.aboutRow]}>
+            <Text style={{ color: colors.text, fontSize: 15, fontWeight: '700' }}>Kryvon Wallet</Text>
+            <Text style={{ color: colors.muted, fontSize: 12 }}>{version}</Text>
+          </View>
+          {aboutLinks.map(link => <Pressable key={link.label} accessibilityRole="link" onPress={() => void openLink(link.url)}
+            style={({ pressed }) => [shell.split, styles.aboutRow, {
+              borderTopWidth: 1, borderColor: colors.line, backgroundColor: pressed ? colors.raised : colors.surface,
+            }]}>
+            <View style={{ flex: 1, gap: 3 }}>
+              <Text style={{ color: colors.text, fontSize: 14, fontWeight: '600' }}>{link.label}</Text>
+              <Text style={{ color: colors.accent, fontSize: 12 }}>{link.detail}</Text>
+            </View>
+            <Icon name="chevron" size={16} color={colors.muted} />
+          </Pressable>)}
+        </View>
       </>}
     </ScrollView>
 
+    {walletContent && <Text style={[styles.version, { color: colors.muted }]}>{version}</Text>}
     <View style={{ borderTopWidth: 1, borderColor: colors.line, backgroundColor: colors.bg }}>
       <View style={[shell.width, shell.row, styles.tabs]} accessibilityRole="tablist">
         {tabs.map(item => {
@@ -239,19 +333,48 @@ export default function WalletScreen({ wallet, backup, toggleTheme, lock }: {
     </View>
 
     {screen === 'receive' && <Receive address={address} close={() => setScreen(null)} />}
-    {screen === 'send' && <Send wallet={wallet} backup={backup} available={balance?.mature ?? 0n} remember={remember}
+    {screen === 'send' && <Send wallet={wallet} backup={backup} available={balance?.mature ?? 0n} remember={remember} network={network}
       close={() => setScreen(null)} done={hash => { setScreen(null); setSubmitted(hash); openTab('activity'); refresh(); }} />}
+    {(screen === 'sign' || screen === 'verify') &&
+      <MessageSheet mode={screen} backup={backup} walletKey={wallet.publicKey} close={() => setScreen(null)} />}
+    {nodeEditor !== undefined && <NodeEditor node={nodeEditor} nodes={customNodes} close={() => setNodeEditor(undefined)}
+      save={async next => {
+        await updateNodes(next);
+        refresh();
+        setNodeEditor(undefined);
+      }} />}
+    {nodeHelp && <Sheet title="Node setup" close={() => setNodeHelp(false)}><NodeInstructions /></Sheet>}
   </View>;
 }
 
-function BalanceCard({ balance, address, onCopy }: { balance: Balance | null; address: string; onCopy: () => void }) {
+function WalletAction({ label, icon, primary, disabled, onPress, accessibilityLabel }: {
+  label: string; icon: IconName; primary?: boolean; disabled?: boolean; onPress: () => void; accessibilityLabel?: string;
+}) {
+  const { colors } = useTheme();
+  return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label}
+    accessibilityState={{ disabled: !!disabled }} disabled={disabled} onPress={onPress}
+    style={({ pressed }) => [styles.action, { opacity: disabled ? 0.46 : pressed ? 0.72 : 1 }]}>
+    <View style={[styles.actionIcon, { backgroundColor: primary ? colors.accent : colors.surface,
+      borderColor: primary ? colors.accent : colors.line }]}>
+      <Icon name={icon} size={22} color={primary ? colors.onAccent : colors.accent} />
+    </View>
+    <Text style={{ color: colors.text, fontSize: 13, fontWeight: '600', textAlign: 'center' }}>{label}</Text>
+  </Pressable>;
+}
+
+function BalanceCard({ balance, address, onCopy, networkStatus }: {
+  balance: Balance | null; address: string; onCopy: () => void; networkStatus: ReactNode;
+}) {
   const { colors } = useTheme();
   return <LinearGradient colors={colors.card} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
     style={[shell.panel, styles.balanceCard, { borderColor: colors.ring }]}>
     <View pointerEvents="none" style={[styles.ring, { borderColor: colors.ring }]} />
     <View pointerEvents="none" style={[styles.ring, styles.innerRing, { borderColor: colors.ring }]} />
     <View style={{ gap: 6 }}>
-      <Text style={{ color: colors.mutedStrong, fontSize: 13, fontWeight: '600' }}>Total balance</Text>
+      <View style={[shell.split, { gap: 8 }]}>
+        <Text style={{ color: colors.mutedStrong, fontSize: 13, fontWeight: '600' }}>Total balance</Text>
+        {networkStatus}
+      </View>
       <Text accessibilityLabel={balance ? formatAmount(balance.total, 2) + ' KRVN' : 'Balance unavailable'} adjustsFontSizeToFit
         minimumFontScale={0.5} numberOfLines={1} style={[styles.amount, { color: colors.text }]}>
         {balance ? formatAmount(balance.total, 2) : '—'} <Text style={[styles.currency, { color: colors.accent }]}>KRVN</Text>
@@ -318,7 +441,9 @@ function Activity({ entries, loading, error, copy }: {
   </>;
 }
 
-function NodeRow({ node, active, first }: { node: NodeStatus; active: boolean; first: boolean }) {
+function NodeRow({ node, active, first, live, edit }: {
+  node: NodeStatus; active: boolean; first: boolean; live: boolean; edit?: () => void;
+}) {
   const { colors } = useTheme();
   const label = active ? 'Active' : {
     ready: 'Online', checking: 'Checking', offline: 'Offline', indexing: 'Index unavailable', 'wrong-network': 'Wrong network',
@@ -330,16 +455,27 @@ function NodeRow({ node, active, first }: { node: NodeStatus; active: boolean; f
     </View>
     <Text selectable style={{ color: colors.muted, fontFamily: mono, fontSize: 11, lineHeight: 17 }}>{node.url}</Text>
     {node.peer && <Text selectable style={{ color: colors.muted, fontFamily: mono, fontSize: 11, lineHeight: 17 }}>{node.peer}</Text>}
+    {node.websocket && <Text selectable style={{ color: live ? colors.accent : colors.muted, fontFamily: mono, fontSize: 11, lineHeight: 17 }}>
+      {node.websocket}
+    </Text>}
     {node.height !== null && <Text style={{ color: colors.muted, fontSize: 12 }}>Block {node.height.toString()}</Text>}
+    {edit && <Pressable accessibilityRole="button" accessibilityLabel={'Edit node ' + node.name} onPress={edit} style={styles.editNode}>
+      <Text style={{ color: colors.accent, fontSize: 13, fontWeight: '700' }}>Edit node</Text>
+    </Pressable>}
   </View>;
 }
 
 const styles = StyleSheet.create({
-  header: { paddingHorizontal: 19, paddingTop: 10, paddingBottom: 12 },
+  header: { paddingHorizontal: 19, paddingTop: 10, paddingBottom: 12, gap: 10 },
   networkStatus: { minHeight: 36, gap: 6, borderWidth: 1, borderRadius: 18, paddingHorizontal: 10 },
   dot: { width: 6, height: 6, borderRadius: 3 },
   body: { paddingHorizontal: 19, paddingTop: 10, paddingBottom: 28, gap: 15 },
   section: { marginTop: 6 },
+  actions: { gap: 8, alignItems: 'flex-start' },
+  action: { flex: 1, minHeight: 74, alignItems: 'center', gap: 7 },
+  actionIcon: { width: 50, height: 50, borderRadius: 25, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  version: { textAlign: 'center', fontSize: 10, paddingVertical: 5 },
+  aboutRow: { minHeight: 48, paddingHorizontal: 14, paddingVertical: 11, gap: 8 },
   balanceCard: { padding: 19, gap: 14, borderRadius: 23 },
   ring: { position: 'absolute', width: 186, height: 186, right: -49, top: -84, borderWidth: 1, borderRadius: 93 },
   innerRing: { width: 152, height: 152, top: -67, right: -32, borderRadius: 76 },
@@ -354,4 +490,5 @@ const styles = StyleSheet.create({
   txIcon: { width: 35, height: 35, alignItems: 'center', justifyContent: 'center', borderRadius: 11 },
   empty: { alignItems: 'center', justifyContent: 'center', paddingVertical: 33, gap: 9 },
   node: { padding: 14, gap: 5 },
+  editNode: { alignSelf: 'flex-start', minHeight: 36, justifyContent: 'center', paddingRight: 12 },
 });

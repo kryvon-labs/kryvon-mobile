@@ -193,7 +193,7 @@ impl Wallet {
         let keys = sqisign
             .keypair()
             .map_err(|_| "Wallet key generation failed.")?;
-        let mut wallet = Self {
+        let wallet = Self {
             format: FORMAT.into(),
             version: 1,
             created_at,
@@ -204,29 +204,35 @@ impl Wallet {
             crypto: Encryption {
                 algorithm: "AES-GCM".into(),
                 key_length: 256,
-                iv: hex_string(&random::<12>()?),
+                iv: String::new(),
                 tag_length: 128,
                 kdf: Kdf {
                     algorithm: "PBKDF2".into(),
                     hash: "SHA-256".into(),
                     iterations: ITERATIONS,
-                    salt: hex_string(&random::<32>()?),
+                    salt: String::new(),
                 },
                 ciphertext: String::new(),
             },
         };
+        wallet.encrypt(&keys.private, password)
+    }
+
+    pub fn encrypt(mut self, private: &PrivateKey, password: &str) -> WalletResult<Self> {
+        validate_password(password)?;
+        self.crypto.iv = hex_string(&random::<12>()?);
+        self.crypto.kdf.salt = hex_string(&random::<32>()?);
         let mut bytes = Zeroizing::new(Vec::with_capacity(SECRET_KEY_BYTES + 16));
-        bytes.extend_from_slice(keys.private.as_bytes());
-        wallet
-            .encryption_key(password)?
+        bytes.extend_from_slice(private.as_bytes());
+        self.encryption_key(password)?
             .seal_in_place_append_tag(
-                Nonce::assume_unique_for_key(fixed::<12>(&wallet.crypto.iv)?),
-                Aad::from(wallet.metadata()),
+                Nonce::assume_unique_for_key(fixed::<12>(&self.crypto.iv)?),
+                Aad::from(self.metadata()),
                 &mut *bytes,
             )
             .map_err(|_| "Wallet encryption failed.")?;
-        wallet.crypto.ciphertext = hex_string(&bytes);
-        Ok(wallet)
+        self.crypto.ciphertext = hex_string(&bytes);
+        Ok(self)
     }
 
     pub fn open(text: &str, password: &str, sqisign: &Sqisign) -> WalletResult<(Self, PrivateKey)> {

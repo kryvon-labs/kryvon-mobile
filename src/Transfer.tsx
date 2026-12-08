@@ -1,32 +1,14 @@
-import { useMemo, useRef, useState, type ReactNode } from 'react';
-import { KeyboardAvoidingView, Modal, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useMemo, useRef, useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
 import { setStringAsync } from 'expo-clipboard';
 import qrcode from 'qrcode-generator';
 import Svg, { Path, Rect } from 'react-native-svg';
-import { MAINNET_GENESIS, network, type Payment } from './network';
+import { MAINNET_GENESIS, type Network, type Payment } from './network';
 import { compactBody, formatAmount, lockFor, parseAmount, paymentTransaction, preparePayment, signingContext } from './protocol/transaction.mjs';
 import { hex, PUBLIC_KEY_BYTES, SIGNATURE_BYTES, unhex } from './protocol/encoding.mjs';
 import { mono, useTheme } from './theme';
-import { Button, errorText, Field, IconButton, Notice, shell } from './ui';
+import { Button, errorText, Field, Notice, Sheet, shell } from './ui';
 import { signPayment, type Wallet } from './vault';
-
-function Sheet({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
-  const { colors } = useTheme();
-  return <Modal visible animationType="slide" onRequestClose={close} statusBarTranslucent>
-    <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <View style={[shell.width, shell.split, styles.header]}>
-          <Text accessibilityRole="header" style={[shell.sectionTitle, { color: colors.text }]}>{title}</Text>
-          <IconButton icon="close" label="Close" onPress={close} />
-        </View>
-        <ScrollView contentContainerStyle={[shell.width, styles.body]} keyboardShouldPersistTaps="handled">
-          {children}
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
-  </Modal>;
-}
 
 export function Receive({ address, close }: { address: string; close: () => void }) {
   const { colors } = useTheme();
@@ -63,8 +45,8 @@ export function Receive({ address, close }: { address: string; close: () => void
   </Sheet>;
 }
 
-export function Send({ wallet, backup, available, close, remember, done }: {
-  wallet: Wallet; backup: string; available: bigint;
+export function Send({ wallet, backup, available, network, close, remember, done }: {
+  wallet: Wallet; backup: string; available: bigint; network: Network;
   close: () => void; remember: (hash: string) => Promise<void>; done: (hash: string) => void;
 }) {
   const { colors } = useTheme();
@@ -154,8 +136,6 @@ function ReviewLine({ label, value }: { label: string; value: string }) {
 }
 
 const styles = StyleSheet.create({
-  header: { paddingHorizontal: 22, paddingVertical: 13 },
-  body: { padding: 22, gap: 16 },
   qr: { width: 248, height: 248, maxWidth: '100%', borderRadius: 16, overflow: 'hidden', alignSelf: 'center', backgroundColor: '#fff' },
   address: { padding: 15, gap: 6 },
   review: { gap: 13, padding: 17 },

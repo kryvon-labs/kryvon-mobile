@@ -1,6 +1,7 @@
 import { fetch } from 'expo/fetch';
+import * as SecureStore from 'expo-secure-store';
 import presetNodes from './nodes.json';
-import { createNodePool } from './protocol/nodes.mjs';
+import { createNodePool, normalizeEndpoint } from './protocol/nodes.mjs';
 import { preparePayment } from './protocol/transaction.mjs';
 
 export { MAINNET_GENESIS } from './protocol/nodes.mjs';
@@ -13,7 +14,9 @@ export type Entry = {
   amount: bigint | null;
 };
 export type History = { objects: Entry[]; last_cursor: string };
-export type NodeStatus = (typeof presetNodes)[number] & {
+export type CustomNode = { url: string; websocket: string | null };
+type WalletNode = CustomNode & { id: string; name: string; peer: string | null; custom?: true };
+export type NodeStatus = WalletNode & {
   state: 'checking' | 'offline' | 'wrong-network' | 'indexing' | 'ready';
   height: bigint | null;
   indexed: bigint | null;
@@ -21,7 +24,7 @@ export type NodeStatus = (typeof presetNodes)[number] & {
 };
 export type NetworkStatus = { active: string | null; online: number; nodes: NodeStatus[] };
 
-type Pool = {
+export type Network = {
   snapshot(): NetworkStatus;
   probe(signal?: AbortSignal): Promise<NetworkStatus>;
   read(method: 'summary', args: [string], signal?: AbortSignal): Promise<{ value: Balance; node: string }>;
@@ -30,6 +33,37 @@ type Pool = {
   prepare(sender: string, recipient: string, amount: bigint, signal?: AbortSignal): Promise<{ payment: Payment; node: string }>;
   send(transaction: unknown, hash: string, preferred: string, remember: (hash: string) => Promise<void>, signal?: AbortSignal): Promise<string>;
 };
+
+const nodeKey = 'kryvon.nodes.v1';
+const storage = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
+
+export function customNode(rpc: string, websocket: string): CustomNode {
+  return {
+    url: normalizeEndpoint(rpc),
+    websocket: websocket.trim() ? normalizeEndpoint(websocket, true) : null,
+  };
+}
+
+export async function loadCustomNodes(): Promise<CustomNode[]> {
+  const saved = await SecureStore.getItemAsync(nodeKey, storage);
+  if (saved === null) return [];
+  const records: unknown = JSON.parse(saved);
+  if (!Array.isArray(records)) throw new Error('The saved node list is invalid.');
+  const used = new Set<string>();
+  return records.map(record => {
+    if (typeof record?.url !== 'string' || (record.websocket !== null && typeof record.websocket !== 'string')) {
+      throw new Error('The saved node list is invalid.');
+    }
+    const node = customNode(record.url, record.websocket ?? '');
+    if (used.has(node.url)) throw new Error('The saved node list contains duplicates.');
+    used.add(node.url);
+    return node;
+  });
+}
+
+export function saveCustomNodes(nodes: CustomNode[]) {
+  return SecureStore.setItemAsync(nodeKey, JSON.stringify(nodes), storage);
+}
 
 const secondary = process.env.EXPO_PUBLIC_KRYVON_NODE_2_RPC;
 function nodeUrl(value: string | undefined): string | undefined {
@@ -43,5 +77,21 @@ function nodeUrl(value: string | undefined): string | undefined {
   }
 }
 
-const nodes = presetNodes.map(node => node.id === 'node-2' ? { ...node, url: nodeUrl(secondary) ?? node.url } : node);
-export const network = createNodePool(nodes, { fetch, timeoutMs: 5000 }) as Pool;
+export function createNetwork(custom: CustomNode[]): Network {
+  const defaults = presetNodes.map(node => ({
+    ...node,
+    url: normalizeEndpoint(node.id === 'node-2' ? nodeUrl(secondary) ?? node.url : node.url),
+  }));
+  const customUrls = new Set(custom.map(node => node.url));
+  const nodes: WalletNode[] = [
+    ...custom.map(node => ({
+      ...node,
+      id: 'custom:' + node.url,
+      name: new URL(node.url).host,
+      peer: defaults.find(preset => preset.url === node.url)?.peer ?? null,
+      custom: true as const,
+    })),
+    ...defaults.filter(node => !customUrls.has(node.url)),
+  ];
+  return createNodePool(nodes, { fetch, timeoutMs: 5000 }) as Network;
+}

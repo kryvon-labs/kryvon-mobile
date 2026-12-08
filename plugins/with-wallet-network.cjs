@@ -1,9 +1,6 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { AndroidConfig, withAndroidManifest, withDangerousMod, withGradleProperties, withInfoPlist } = require('expo/config-plugins');
-const nodes = require('../src/nodes.json');
-
-const hosts = nodes.map(node => new URL(node.url)).filter(url => url.protocol === 'http:').map(url => url.hostname);
 const resource = 'kryvon_wallet_network_security';
 
 module.exports = function withWalletNetwork(config) {
@@ -14,15 +11,10 @@ module.exports = function withWalletNetwork(config) {
   });
 
   config = withDangerousMod(config, ['android', async mod => {
-    const domains = hosts.map(host => '    <domain includeSubdomains="false">' + host + '</domain>').join('\n');
-    const whitelist = '<network-security-config>\n  <domain-config cleartextTrafficPermitted="true">\n'
-      + domains + '\n  </domain-config>\n</network-security-config>\n';
-    const debug = '<network-security-config>\n  <base-config cleartextTrafficPermitted="true"/>\n</network-security-config>\n';
-    for (const [variant, xml] of [['main', whitelist], ['debug', debug]]) {
-      const directory = path.join(mod.modRequest.platformProjectRoot, 'app', 'src', variant, 'res', 'xml');
-      await fs.mkdir(directory, { recursive: true });
-      await fs.writeFile(path.join(directory, resource + '.xml'), xml);
-    }
+    const xml = '<network-security-config>\n  <base-config cleartextTrafficPermitted="true"/>\n</network-security-config>\n';
+    const directory = path.join(mod.modRequest.platformProjectRoot, 'app', 'src', 'main', 'res', 'xml');
+    await fs.mkdir(directory, { recursive: true });
+    await fs.writeFile(path.join(directory, resource + '.xml'), xml);
     return mod;
   }]);
 
@@ -34,13 +26,10 @@ module.exports = function withWalletNetwork(config) {
 
   return withInfoPlist(config, mod => {
     const ats = mod.modResults.NSAppTransportSecurity ?? {};
-    mod.modResults.NSAppTransportSecurity = {
-      ...ats,
-      NSExceptionDomains: {
-        ...ats.NSExceptionDomains,
-        ...Object.fromEntries(hosts.map(host => [host, { NSExceptionAllowsInsecureHTTPLoads: true }])),
-      },
-    };
+    // The node can be entered by address after installation.
+    delete ats.NSAllowsLocalNetworking;
+    mod.modResults.NSAppTransportSecurity = { ...ats, NSAllowsArbitraryLoads: true };
+    mod.modResults.NSLocalNetworkUsageDescription ??= 'Kryvon Wallet connects to the node you add on your local network.';
     return mod;
   });
 };

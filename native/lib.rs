@@ -9,11 +9,13 @@ use std::ffi::{c_char, CString};
 use zeroize::Zeroizing;
 
 use keystore::Wallet;
-use sqisign::Sqisign;
+use sqisign::{Sqisign, PUBLIC_KEY_BYTES, SIGNATURE_BYTES};
 
 type WalletResult<T> = Result<T, &'static str>;
 const MAX_REQUEST: usize = 3 * 1024 * 1024;
 const MAX_SIGNING_BYTES: usize = 1024 * 1024;
+const MAX_MESSAGE_BYTES: usize = 8192;
+const MESSAGE_DOMAIN: &[u8] = b"KRYVON-MESSAGE-SQISIGN-V1\0";
 
 #[derive(Deserialize)]
 #[serde(tag = "method", rename_all = "camelCase", deny_unknown_fields)]
@@ -27,11 +29,28 @@ enum Request {
         password: String,
         text: String,
     },
+    ChangePassword {
+        password: String,
+        #[serde(rename = "newPassword")]
+        new_password: String,
+        text: String,
+    },
     Sign {
         password: String,
         text: String,
         context: String,
         body: String,
+    },
+    SignMessage {
+        password: String,
+        text: String,
+        message: String,
+    },
+    VerifyMessage {
+        message: String,
+        signature: String,
+        #[serde(rename = "publicKey")]
+        public_key: String,
     },
 }
 
@@ -62,6 +81,16 @@ fn transaction_hash(body: &[u8]) -> [u8; 32] {
     output
 }
 
+fn message_payload(message: &str) -> WalletResult<Vec<u8>> {
+    if message.len() > MAX_MESSAGE_BYTES {
+        return Err("Message must be at most 8 KB in UTF-8.");
+    }
+    let mut payload = Vec::with_capacity(MESSAGE_DOMAIN.len() + message.len());
+    payload.extend_from_slice(MESSAGE_DOMAIN);
+    payload.extend_from_slice(message.as_bytes());
+    Ok(payload)
+}
+
 fn handle(request: Request) -> WalletResult<Value> {
     let sqisign = Sqisign::new();
     match request {
@@ -78,6 +107,17 @@ fn handle(request: Request) -> WalletResult<Value> {
             let (wallet, private) = Wallet::open(&text, &password, &sqisign)?;
             wallet.validate_key(&private, &sqisign)?;
             Ok(json!(wallet))
+        }
+        Request::ChangePassword {
+            password,
+            new_password,
+            text,
+        } => {
+            let password = Zeroizing::new(password);
+            let new_password = Zeroizing::new(new_password);
+            let (wallet, private) = Wallet::open(&text, &password, &sqisign)?;
+            wallet.validate_key(&private, &sqisign)?;
+            Ok(json!(wallet.encrypt(&private, &new_password)?))
         }
         Request::Sign {
             password,
@@ -102,6 +142,41 @@ fn handle(request: Request) -> WalletResult<Value> {
                 "signature": hex_string(&signature),
                 "txid": hex_string(&transaction_hash(&body)),
             }))
+        }
+        Request::SignMessage {
+            password,
+            text,
+            message,
+        } => {
+            let password = Zeroizing::new(password);
+            let payload = message_payload(&message)?;
+            let (wallet, private) = Wallet::open(&text, &password, &sqisign)?;
+            let public = sqisign.public_key_from_private(&private);
+            let signature = sqisign
+                .sign(&payload, &private)
+                .map_err(|_| "Message signing failed.")?;
+            if !sqisign
+                .verify(&payload, &signature, public)
+                .unwrap_or(false)
+            {
+                return Err("Message signature verification failed.");
+            }
+            Ok(json!({ "signature": hex_string(&signature), "publicKey": wallet.public_key }))
+        }
+        Request::VerifyMessage {
+            message,
+            signature,
+            public_key,
+        } => {
+            let payload = message_payload(&message)?;
+            let public =
+                decode(&public_key, PUBLIC_KEY_BYTES).map_err(|_| "Enter a valid public key.")?;
+            let signature =
+                decode(&signature, SIGNATURE_BYTES).map_err(|_| "Enter a valid signature.")?;
+            let valid = sqisign
+                .verify(&payload, &signature, &public)
+                .map_err(|_| "Invalid public key or signature length.")?;
+            Ok(json!(valid))
         }
     }
 }

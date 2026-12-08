@@ -3,18 +3,21 @@
     "id": "node-1",
     "name": "Node 1",
     "peer": "/ip4/163.192.155.221/tcp/8115",
-    "url": "http://163.192.155.221:8114"
+    "url": "http://163.192.155.221:8114",
+    "websocket": "ws://163.192.155.221:28114/"
   },
   {
     "id": "node-2",
     "name": "Node 2",
     "peer": "/ip4/193.123.69.197/tcp/8115",
-    "url": "http://193.123.69.197:8114"
+    "url": "http://193.123.69.197:8114",
+    "websocket": "ws://193.123.69.197:28114/"
   },
   {
     "id": "gateway",
     "name": "Kryvon HTTPS",
     "peer": null,
-    "url": "https://wallet.kryvon.org/rpc"
+    "url": "https://wallet.kryvon.org/rpc",
+    "websocket": null
   }
 ]

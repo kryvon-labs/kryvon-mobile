@@ -43,6 +43,49 @@ fn creates_version_one_backup_with_web_encryption_parameters() {
 }
 
 #[test]
+fn changes_the_password_of_an_existing_web_backup() {
+    let new_password = "new 🧊 portable password";
+    let request = json!({
+        "method": "changePassword",
+        "password": PASSWORD,
+        "newPassword": new_password,
+        "text": WEB_BACKUP,
+    });
+    let changed = process(request.to_string().as_bytes()).unwrap();
+    let before: Value = serde_json::from_str(WEB_BACKUP).unwrap();
+    for field in [
+        "address",
+        "publicKey",
+        "createdAt",
+        "addressFormat",
+        "version",
+    ] {
+        assert_eq!(changed[field], before[field]);
+    }
+    assert_eq!(
+        changed["crypto"]["kdf"]["iterations"],
+        before["crypto"]["kdf"]["iterations"]
+    );
+    assert_ne!(
+        changed["crypto"]["kdf"]["salt"],
+        before["crypto"]["kdf"]["salt"]
+    );
+    assert_ne!(changed["crypto"]["iv"], before["crypto"]["iv"]);
+    assert_ne!(
+        changed["crypto"]["ciphertext"],
+        before["crypto"]["ciphertext"]
+    );
+    let text = changed.to_string();
+    let sqisign = Sqisign::new();
+    assert!(Wallet::open(&text, PASSWORD, &sqisign).is_err());
+    let (wallet, key) = Wallet::open(&text, new_password, &sqisign).unwrap();
+    wallet.validate_key(&key, &sqisign).unwrap();
+    let mut incorrect = request;
+    incorrect["password"] = json!("incorrect current password");
+    assert!(process(incorrect.to_string().as_bytes()).is_err());
+}
+
+#[test]
 fn signs_web_context_and_returns_the_consensus_transaction_id() {
     let vectors = include_str!("../tests/fixtures/signing-context.txt");
     let field = |name| {
@@ -67,4 +110,34 @@ fn signs_web_context_and_returns_the_consensus_transaction_id() {
     let signature = decode(result["signature"].as_str().unwrap(), 200).unwrap();
     let public = decode(result["publicKey"].as_str().unwrap(), 83).unwrap();
     assert!(Sqisign::new().verify(&digest, &signature, &public).unwrap());
+}
+
+#[test]
+fn signs_web_wallet_message_format_and_rejects_changed_text() {
+    let message = "سلام 👋\r\n";
+    assert_eq!(
+        message_payload(message).unwrap(),
+        "KRYVON-MESSAGE-SQISIGN-V1\0سلام 👋\r\n".as_bytes()
+    );
+    let result = process(
+        json!({
+            "method": "signMessage",
+            "password": PASSWORD,
+            "text": WEB_BACKUP,
+            "message": message,
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    let mut verify = json!({
+        "method": "verifyMessage",
+        "message": message,
+        "signature": result["signature"],
+        "publicKey": result["publicKey"],
+    });
+    assert_eq!(process(verify.to_string().as_bytes()).unwrap(), true);
+    verify["message"] = json!(message.trim_end());
+    assert_eq!(process(verify.to_string().as_bytes()).unwrap(), false);
+    assert!(message_payload(&"😀".repeat(MAX_MESSAGE_BYTES / 4 + 1)).is_err());
 }

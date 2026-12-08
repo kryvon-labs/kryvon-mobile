@@ -4,6 +4,27 @@ import { unhex } from './encoding.mjs';
 
 export const MAINNET_GENESIS = '0xfc53392312b0f85d23f8bfd7bb33e9a105095acc89f6f579687bb124c2827334';
 
+export function normalizeEndpoint(value, websocket = false) {
+  const input = value.trim();
+  const example = websocket ? '192.168.1.10:28114 or wss://node.example/ws' : '192.168.1.10:8114 or https://node.example/rpc';
+  const error = 'Enter an address such as ' + example + '.';
+  if (!input || input.length > 512 || /[\s\\?#]/.test(input)) throw new Error(error);
+  const absolute = /^[a-z][a-z0-9+.-]*:\/\//i.test(input);
+  const protocol = websocket ? 'ws' : 'http';
+  let url;
+  try {
+    url = new URL(absolute ? input : protocol + '://' + input);
+  } catch {
+    throw new Error(error);
+  }
+  if (!url.hostname || url.username || url.password || url.port === '0'
+    || ![protocol + ':', protocol + 's:'].includes(url.protocol)) {
+    throw new Error(error);
+  }
+  if (!absolute && !/:\d+$/.test(input.split('/')[0])) url.port = websocket ? '28114' : '8114';
+  return url.href;
+}
+
 export function createNodePool(nodes, transport = {}) {
   const entries = nodes.map(node => ({
     node,

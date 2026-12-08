@@ -2,7 +2,7 @@
 
 Android-first React Native wallet for Kryvon mainnet with light and near-black themes. The same React Native screens and Rust 1.95.0 wallet core are shared with the iOS target.
 
-The app creates and imports wallets, shows balances and activity, shares receive addresses as QR codes, and reviews and signs payments on the device. It uses Kryvon's existing Rust node JSON-RPC for chain data and signed transactions.
+The app creates and imports wallets, shows balances and activity, shares receive addresses as QR codes, and reviews and signs payments on the device. Sign and Verify below the balance use the web wallet's SQIsign message format. It uses Kryvon's existing Rust node JSON-RPC for chain data and signed transactions.
 
 ## Android
 
@@ -27,7 +27,9 @@ Gradle writes `android/app/build/outputs/apk/release/app-release.apk` and uses t
 
 ## Wallet backups
 
-Use the same password with the same encrypted JSON backup on mobile and the web wallet. On mobile, choose **Import a wallet** to restore a web export, or **Settings → Export encrypted backup** to share a backup for the web wallet.
+Use the same password with the same encrypted JSON backup on mobile and the web wallet. Tap the wallet name at the top right to switch wallets or add a wallet by creating or importing one. Each stored wallet has a name and unlocks with its own password.
+
+Use **Settings → Change password** to re-encrypt the selected wallet. The app locks that wallet after the change and asks for its new password. Use **Settings → Export encrypted backup** to share the newly encrypted backup with the web wallet.
 
 Both apps use the version 1 `kryvon-wallet` format, SQIsign-p324_3 keys, AES-256-GCM with a 128-bit tag, and PBKDF2-SHA256 with the existing authenticated metadata and iteration limits. New backups use 600,000 iterations. The SQIsign private key stays in native memory during mobile wallet operations. Android Keystore and iOS Keychain protect the encrypted JSON stored by the app.
 
@@ -42,6 +44,8 @@ Both apps use the version 1 `kryvon-wallet` format, SQIsign-p324_3 keys, AES-256
 The app checks each route against the published mainnet genesis and prefers the highest verified wallet index. On December 8, 2026, Node 1 and the HTTPS gateway served mainnet RPC. The second IP had no reachable HTTP RPC on port 8114. The supplied port 8115 addresses returned no JSON-RPC response. Set `EXPO_PUBLIC_KRYVON_NODE_2_RPC` in `.env` if Node 2 uses another port on the same IP or an HTTPS endpoint.
 
 Wallet requests use the configured node routes directly. The cleartext routes carry public chain queries and signed transactions. The password and private key stay on the device.
+
+Use **Settings → Mainnet nodes → Add node** to save a custom RPC URL such as `192.168.1.10:8114` or `https://node.example/rpc`. The optional WebSocket field accepts `192.168.1.10:28114` or `wss://node.example/ws`. Enable the node indexer and the Subscription RPC module for live updates and set a reachable `ws_listen_address` in `[rpc]`. The app checks mainnet genesis, subscribes to tip and mempool events, and polls RPC while a WebSocket is unavailable. Node 1 served all four subscriptions on port 28114.
 
 ## iOS
 
